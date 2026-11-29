@@ -611,6 +611,7 @@ type slackMessage struct {
 	User      string        `json:"user"`
 	BotID     string        `json:"bot_id"`
 	Text      string        `json:"text"`
+	Files     []slackFile   `json:"files"`
 }
 
 type slackMetadata struct {
@@ -648,6 +649,7 @@ type slackContextMessage struct {
 	ExternalMessageID      string              `json:"externalMessageId"`
 	ExternalParticipantID  string              `json:"externalParticipantId"`
 	Text                   string              `json:"text"`
+	Attachments            []conversationFile  `json:"attachments,omitempty"`
 	OccurredAt             time.Time           `json:"occurredAt"`
 }
 
@@ -739,24 +741,25 @@ func (a *slackAdapter) readThreadContext(ctx context.Context, token string, enve
 				continue
 			}
 			switch message.Subtype {
-			case "", "bot_message", "thread_broadcast":
+			case "", "bot_message", "thread_broadcast", "file_share":
 			default:
 				continue
 			}
 			text := strings.TrimSpace(slackToMarkdown(message.Text))
+			files := normalizedSlackFiles(message.Files)
 			if len(text) > maxSlackContextTextBytes {
 				text = truncateSlackContextText(text, maxSlackContextTextBytes)
 				status = "partial"
 			}
 			participantID := strings.TrimSpace(firstNonEmpty(message.User, message.BotID))
-			if text == "" || participantID == "" {
+			if (text == "" && len(files) == 0) || participantID == "" {
 				continue
 			}
 			seen[message.Timestamp] = true
 			messages = append(messages, slackContextMessage{
 				ExternalConversationID: envelope.Endpoint.Address, ExternalThreadID: event.ExternalThreadID,
 				ExternalMessageID: message.Timestamp, ExternalParticipantID: participantID,
-				Text: text, OccurredAt: occurredAt,
+				Text: text, Attachments: files, OccurredAt: occurredAt,
 			})
 		}
 		sort.Slice(messages, func(i, j int) bool { return messages[i].OccurredAt.Before(messages[j].OccurredAt) })

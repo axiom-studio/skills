@@ -292,3 +292,24 @@ func TestSlackContextBoundsTextBytesWithoutBreakingUnicode(t *testing.T) {
 		t.Fatalf("context text exceeds the total budget: %d bytes", totalBytes)
 	}
 }
+
+func TestSlackContextKeepsFilesSharedEarlierInTheThread(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		_, _ = response.Write([]byte(`{"ok":true,"messages":[
+			{"type":"message","ts":"1720000000.000001","user":"U1","text":"did we fix this?","files":[{"id":"F1","name":"bug.jpg","mimetype":"image/jpeg","size":68000}]},
+			{"type":"message","subtype":"file_share","ts":"1720000001.000001","thread_ts":"1720000000.000001","user":"U2","text":"","files":[{"id":"F2","name":"log.txt","mimetype":"text/plain","size":12}]}
+		]}`))
+	}))
+	defer server.Close()
+	output, err := newSlackAdapter("", server.URL, server.Client()).delivery(t.Context(), slackContextConfig())
+	messages := decodeSlackContext(t, output)
+	if err != nil || len(messages) != 2 {
+		t.Fatalf("context = %#v, %v", output, err)
+	}
+	if len(messages[0].Attachments) != 1 || messages[0].Attachments[0] != (conversationFile{ID: "F1", Name: "bug.jpg", MediaType: "image/jpeg", SizeBytes: 68000}) {
+		t.Fatalf("root files = %#v", messages[0].Attachments)
+	}
+	if messages[1].Text != "" || len(messages[1].Attachments) != 1 || messages[1].Attachments[0].ID != "F2" {
+		t.Fatalf("file-only reply = %#v", messages[1])
+	}
+}
