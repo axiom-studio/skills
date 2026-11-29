@@ -235,7 +235,7 @@ func TestConversationAdapterDeclaresVisuals(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"attachments", "context_history", "mentions", "threads", "typing", "visuals"}
-	if got := manifest.Definition.ConversationAdapters["conversations"].Features; !reflect.DeepEqual(got, want) || manifest.Definition.Version != "2.5.0" {
+	if got := manifest.Definition.ConversationAdapters["conversations"].Features; !reflect.DeepEqual(got, want) || manifest.Definition.Version != "2.5.1" {
 		t.Fatalf("features = %v, version = %s", got, manifest.Definition.Version)
 	}
 }
