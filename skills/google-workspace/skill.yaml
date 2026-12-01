@@ -1,5 +1,10 @@
 apiVersion: openseal.dev/v1alpha1
 definition:
+    access:
+        - Read, draft, send and organize Gmail
+        - Read and edit Drive files, Docs, Sheets and Slides
+        - Manage calendar events, contacts and tasks
+        - Create Meet spaces and read meeting records
     actions:
         google-calendar-create-event:
             credentials:
@@ -3439,13 +3444,14 @@ definition:
                   url: https://console.cloud.google.com/apis/credentials/consent
               title: Configure the consent screen
     description: One Google connection for Gmail, Drive, Docs, Sheets, Slides, Calendar, Contacts, Tasks and Meet.
+    docsUrl: https://support.google.com/accounts/answer/13533235
     icon: google
     id: skill-google-workspace
     installers:
         - id: oci
           kind: oci
           label: Google Workspace Skill service
-          package: axiomstudio/skill-google-workspace:1.2.0
+          package: axiomstudio/skill-google-workspace:1.3.0
     name: Google Workspace
     prompt:
         allowedTools:
@@ -3525,7 +3531,8 @@ definition:
         publisher: Axiom Studio
         reference: skill-google-workspace
         registry: https://github.com/axiom-studio/skills
-        resolvedVersion: 1.2.0
+        resolvedVersion: 1.3.0
+    summary: Gmail, Drive, Docs, Sheets, Slides, Calendar, Contacts, Tasks and Meet.
     tags:
         - google
         - workspace
@@ -3541,5 +3548,5 @@ definition:
     transport:
         endpoint: skill-google-workspace
         kind: tool
-    version: 1.2.0
+    version: 1.3.0
 kind: SkillDefinition

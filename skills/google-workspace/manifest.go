@@ -96,7 +96,7 @@ func manifest() map[string]any {
 	}
 	sort.Strings(names)
 	return map[string]any{"apiVersion": "openseal.dev/v1alpha1", "kind": "SkillDefinition", "definition": map[string]any{
-		"id": skillID, "version": skillVersion, "name": "Google Workspace", "description": "One Google connection for Gmail, Drive, Docs, Sheets, Slides, Calendar, Contacts, Tasks and Meet.", "category": "productivity", "icon": "google", "tags": []string{"google", "workspace", "gmail", "drive", "docs", "sheets", "slides", "calendar", "contacts", "tasks", "meet"},
+		"id": skillID, "version": skillVersion, "name": "Google Workspace", "summary": "Gmail, Drive, Docs, Sheets, Slides, Calendar, Contacts, Tasks and Meet.", "description": "One Google connection for Gmail, Drive, Docs, Sheets, Slides, Calendar, Contacts, Tasks and Meet.", "category": "productivity", "docsUrl": "https://support.google.com/accounts/answer/13533235", "access": appAccess, "icon": "google", "tags": []string{"google", "workspace", "gmail", "drive", "docs", "sheets", "slides", "calendar", "contacts", "tasks", "meet"},
 		"transport": map[string]any{"kind": "tool", "endpoint": skillID}, "actions": actions,
 		"requirements": map[string]any{"tenancy": "shared"},
 		"config":       hostConfig(),
@@ -147,6 +147,14 @@ func nodeSchema(op operation) *resolver.NodeSchema {
 		}
 	}
 	return section.EndSection().Build()
+}
+
+// appAccess says, people-facing, what Agents can do once Google is connected.
+var appAccess = []string{
+	"Read, draft, send and organize Gmail",
+	"Read and edit Drive files, Docs, Sheets and Slides",
+	"Manage calendar events, contacts and tasks",
+	"Create Meet spaces and read meeting records",
 }
 
 // googleAPIs are the Google APIs this Skill's actions call; each must be
