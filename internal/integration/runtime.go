@@ -26,10 +26,7 @@ func New(p *Profile) (*Runtime, error) {
 	_ = json.Unmarshal(data, &copy)
 	return &Runtime{Profile: &copy, Hash: Digest(copy), client: NewHTTPClient()}, nil
 }
-func (r *Runtime) Call(ctx context.Context, name, hash string, args map[string]interface{}, token string) (map[string]interface{}, error) {
-	if hash != r.Hash {
-		return nil, fmt.Errorf("profile hash mismatch; regenerate block for the mounted profile")
-	}
+func (r *Runtime) Call(ctx context.Context, name string, args map[string]interface{}, token string) (map[string]interface{}, error) {
 	var selected *Operation
 	for _, op := range r.Profile.Operations {
 		if op.Name == name {
@@ -66,7 +63,7 @@ func (a *Adapter) Execute(ctx context.Context, step *executor.StepDefinition, re
 	}
 	r := a.Runtime
 	if a.Name == r.Profile.Transport+"-describe" {
-		return &executor.StepResult{Output: map[string]interface{}{"profile": r.Profile, "profileHash": r.Hash}}, nil
+		return &executor.StepResult{Output: map[string]interface{}{"profile": r.Profile}}, nil
 	}
 	token := ""
 	if c := r.Profile.Credential; c != nil {
@@ -83,10 +80,6 @@ func (a *Adapter) Execute(ctx context.Context, step *executor.StepDefinition, re
 			return nil, fmt.Errorf("credential binding field missing")
 		}
 	}
-	hash, _ := cfg["profileHash"].(string)
-	if hash != r.Hash {
-		return nil, fmt.Errorf("profile hash mismatch")
-	}
 	name := a.Operation
 	if name == "" {
 		name, _ = cfg["operation"].(string)
@@ -95,11 +88,10 @@ func (a *Adapter) Execute(ctx context.Context, step *executor.StepDefinition, re
 	if !ok {
 		return nil, fmt.Errorf("arguments object required")
 	}
-	out, err := r.Call(ctx, name, hash, args, token)
+	out, err := r.Call(ctx, name, args, token)
 	if err != nil {
 		return nil, err
 	}
-	out["profileHash"] = r.Hash
 	out["operation"] = name
 	return &executor.StepResult{Output: out}, nil
 }

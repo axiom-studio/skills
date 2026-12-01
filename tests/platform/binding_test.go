@@ -90,11 +90,11 @@ func TestCompiledPlanBindsAndExecutesThroughOpenSeal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			input := map[string]interface{}{"profileHash": bundle["profileHash"]}
+			input := map[string]interface{}{}
 			if err = catalog.ValidateInput(ctx, bound, input); err != nil {
 				t.Fatal(err)
 			}
-			for _, bad := range []map[string]interface{}{{"profileHash": "wrong"}, {"profileHash": bundle["profileHash"], "integration": fields.Config["integration"]}, {"profileHash": bundle["profileHash"], integration.AccessBinding: "injected-secret"}} {
+			for _, bad := range []map[string]interface{}{{"profileHash": "anything"}, {"integration": fields.Config["integration"]}, {integration.AccessBinding: "injected-secret"}} {
 				if err = catalog.ValidateInput(ctx, bound, bad); err == nil {
 					t.Fatal("untrusted argument accepted")
 				}
@@ -110,7 +110,7 @@ func TestCompiledPlanBindsAndExecutesThroughOpenSeal(t *testing.T) {
 				config[k] = v
 			}
 			result, err := (&integration.BoundAdapter{Transport: transport, Mode: "inspect"}).Execute(ctx, &executor.StepDefinition{Config: config}, nil)
-			if err != nil || result.Output["profileHash"] != bundle["profileHash"] {
+			if err != nil || result.Output["profile"] == nil {
 				t.Fatal("host invocation failed", err)
 			}
 			if _, err = catalog.Resolve(ctx, skill.ScopeReference{Kind: "tenant", ID: "tenant-b"}, binding.DeploymentID, def.ID, def.Version, inspect, skill.BindingReference{ID: created.ID, Revision: created.Revision}); err == nil {
@@ -124,7 +124,7 @@ func TestCompiledPlanBindsAndExecutesThroughOpenSeal(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err = catalog.ValidateInput(ctx, read, map[string]interface{}{"profileHash": bundle["profileHash"], "operation": "record-create", "arguments": map[string]interface{}{}}); err == nil {
+				if err = catalog.ValidateInput(ctx, read, map[string]interface{}{"operation": "record-create", "arguments": map[string]interface{}{}}); err == nil {
 					t.Fatal("write accepted through read restriction")
 				}
 			}

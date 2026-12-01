@@ -44,7 +44,7 @@ Call `api-compile` with `{"profile": <profile object>}` or run:
 go run -mod=mod ./skills/api -profile profile.json -compile > bundle.json
 ```
 
-Compilation is deterministic and offline. It returns `profile`, `profileHash`, and a
+Compilation is deterministic and offline. It returns `profile` and a
 canonical `manifest` containing a named OpenSeal action per operation. It validates
 supported syntax and schemas, not whether an endpoint actually exists or whether the
 caller has permission. Learning from prose remains agent reasoning; only the saved
@@ -74,9 +74,9 @@ For the normal Cortex/OpenSeal path, use the returned `bindingPlan`:
    derives the owning Agent and tenant, persists the contract and references, and
    applies revision checks. A prepared plan is not an activated binding.
 5. After success, retain the returned binding ID and revision. Use `api-inspect`
-   through that exact binding to verify the expected hash. Each named entry in
-   `bindingPlan.blocks` specifies `api-read` or `api-write`, a fixed operation and
-   hash, and its input schema. Add the operation's input as nested `arguments`.
+   through that exact binding to see the saved contract. Each named entry in
+   `bindingPlan.blocks` specifies `api-read` or `api-write`, a fixed operation,
+   and its input schema. Add the operation's input as nested `arguments`.
    Select the exact binding on every call so multiple services cannot be confused.
 
 `bindingPlanError` means the host cannot accept that configuration; do not hide it
@@ -95,7 +95,7 @@ a deadline and terminal failure states. Report pending work as pending.
 
 Writes have no automatic retry or invented idempotency headers. After a timeout or
 ambiguous response, reconcile the resource before deciding whether another write is
-safe. A changed contract produces a new hash and block version. Relearn and test it;
+safe. A changed contract changes the saved operations. Relearn and test it;
 do not silently replace schemas or widen permissions to make a failing call pass.
 
 Read the reference's limitations before committing to an integration. Unsupported

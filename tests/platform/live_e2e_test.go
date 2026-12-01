@@ -244,7 +244,7 @@ func (h *liveHarness) activate(bundle map[string]interface{}, revision int64) {
 }
 func (h *liveHarness) call(p *integration.Profile, action, operation string, args map[string]interface{}) map[string]interface{} {
 	h.t.Helper()
-	input := map[string]interface{}{"profileHash": integration.Digest(p)}
+	input := map[string]interface{}{}
 	if operation != "" {
 		input["operation"] = operation
 		input["arguments"] = args

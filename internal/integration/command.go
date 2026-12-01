@@ -13,13 +13,11 @@ type compileConfig struct {
 	Profile map[string]interface{} `json:"profile" description:"Learned integration profile; no credentials"`
 }
 type callConfig struct {
-	ProfileHash string                 `json:"profileHash" description:"Hash of the mounted contract"`
-	Arguments   map[string]interface{} `json:"arguments" description:"Arguments conforming to the compiled operation schema"`
+	Arguments map[string]interface{} `json:"arguments" description:"Arguments conforming to the compiled operation schema"`
 }
 type boundCallConfig struct {
-	ProfileHash string                 `json:"profileHash"`
-	Operation   string                 `json:"operation"`
-	Arguments   map[string]interface{} `json:"arguments"`
+	Operation string                 `json:"operation"`
+	Arguments map[string]interface{} `json:"arguments"`
 }
 
 func Main(transport string) {

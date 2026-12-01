@@ -11,7 +11,7 @@ import (
 	"github.com/axiom-studio/skills.sdk/executor"
 )
 
-const RuntimeVersion = "0.2.5"
+const RuntimeVersion = "0.2.6"
 
 const AccessBinding = "integration-access"
 
@@ -39,7 +39,6 @@ func BindingPlan(p *Profile) (map[string]interface{}, error) {
 	if err := nonSecretConfig(integration); err != nil {
 		return nil, err
 	}
-	hash := Digest(p)
 	names := map[string][]string{}
 	blocks := []interface{}{}
 	for _, op := range p.Operations {
@@ -48,17 +47,17 @@ func BindingPlan(p *Profile) (map[string]interface{}, error) {
 		blocks = append(blocks, map[string]interface{}{
 			"name": op.Name, "description": op.Description, "inputSchema": op.InputSchema,
 			"skillId": "skill-" + p.Transport, "skillVersion": RuntimeVersion, "bindingId": p.ID,
-			"action": entrypoint, "arguments": map[string]interface{}{"profileHash": hash, "operation": op.Name},
+			"action": entrypoint, "arguments": map[string]interface{}{"operation": op.Name},
 		})
 	}
 	inspect := p.Transport + "-inspect"
 	allowed := []string{inspect}
-	restrictions := map[string]interface{}{inspect: map[string]interface{}{"profileHash": map[string]interface{}{"const": hash}}}
+	restrictions := map[string]interface{}{}
 	risk := "read"
 	for action, ops := range names {
 		sort.Strings(ops)
 		allowed = append(allowed, action)
-		restrictions[action] = map[string]interface{}{"profileHash": map[string]interface{}{"const": hash}, "operation": map[string]interface{}{"enum": ops}}
+		restrictions[action] = map[string]interface{}{"operation": map[string]interface{}{"enum": ops}}
 		if action == p.Transport+"-write" {
 			risk = "production"
 		}
@@ -105,12 +104,8 @@ func (a *BoundAdapter) Execute(ctx context.Context, step *executor.StepDefinitio
 	if err != nil {
 		return nil, err
 	}
-	hash, _ := step.Config["profileHash"].(string)
-	if hash != r.Hash {
-		return nil, fmt.Errorf("bound profile hash mismatch")
-	}
 	if a.Mode == "inspect" {
-		return &executor.StepResult{Output: map[string]interface{}{"profile": r.Profile, "profileHash": r.Hash}}, nil
+		return &executor.StepResult{Output: map[string]interface{}{"profile": r.Profile}}, nil
 	}
 	name, _ := step.Config["operation"].(string)
 	found := false
@@ -138,11 +133,10 @@ func (a *BoundAdapter) Execute(ctx context.Context, step *executor.StepDefinitio
 	if res != nil {
 		args = res.ResolveMap(args)
 	}
-	output, err := r.Call(ctx, name, hash, args, token)
+	output, err := r.Call(ctx, name, args, token)
 	if err != nil {
 		return nil, err
 	}
-	output["profileHash"] = r.Hash
 	output["operation"] = name
 	return &executor.StepResult{Output: output}, nil
 }

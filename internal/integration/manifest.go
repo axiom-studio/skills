@@ -8,8 +8,7 @@ func BaseManifest(transport, instructions string) (map[string]interface{}, error
 	if transport != "api" {
 		return nil, fmt.Errorf("unsupported transport")
 	}
-	hash := map[string]interface{}{"type": "string", "pattern": "^[0-9a-f]{64}$"}
-	call := object(map[string]interface{}{"profileHash": hash, "operation": map[string]interface{}{"type": "string", "minLength": 1}, "arguments": map[string]interface{}{"type": "object"}}, "profileHash", "operation", "arguments")
+	call := object(map[string]interface{}{"operation": map[string]interface{}{"type": "string", "minLength": 1}, "arguments": map[string]interface{}{"type": "object"}}, "operation", "arguments")
 	actions := map[string]interface{}{}
 	compileName := transport + "-compile"
 	compiled := action(compileName, "Compile a learned contract and its governed binding plan without activating it", "read", object(map[string]interface{}{"profile": map[string]interface{}{"type": "object"}}, "profile"), nil)
@@ -17,7 +16,7 @@ func BaseManifest(transport, instructions string) (map[string]interface{}, error
 	compiled["idempotency"] = "supported"
 	actions[compileName] = compiled
 	inspectName := transport + "-inspect"
-	actions[inspectName] = action(inspectName, "Inspect this binding's learned contract", "read", object(map[string]interface{}{"profileHash": hash}, "profileHash"), nil)
+	actions[inspectName] = action(inspectName, "Inspect this binding's learned contract", "read", object(map[string]interface{}{}), nil)
 	for _, effect := range []string{"read", "write"} {
 		name := transport + "-" + effect
 		entry := action(name, "Execute a pinned "+effect+" operation from this binding", effect, call, nil)
