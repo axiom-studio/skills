@@ -24,7 +24,7 @@ features without losing assertions. Human-readable documentation also works.
 Profiles are trusted deployment configuration, not per-call input. A proposed
 profile does not grant authority. The provisioning host must review/apply existing
 policy to the destination, operations, effects, resource scope, and credential
-binding. It must keep the generated manifest paired with the exact profile hash.
+binding.
 The runtime does not implement user approval, credential issuance, or tenant access
 control. Do not expose its gRPC port directly to untrusted callers: like other
 repository skills, it assumes an authorized host supplies bindings and calls.
@@ -69,7 +69,7 @@ API fields:
 | `bodyEncoding` | `json` (default), `form` (scalar object), or `text` (string) |
 | `responseEncoding` | `json` (default) or `text`; empty JSON response becomes null |
 
-API output is `{status, data, profileHash, operation}`. `outputSchema`, if supplied,
+API output is `{status, data, operation}`. `outputSchema`, if supplied,
 checks `data` before credential redaction. A schema mismatch after a write does not
 undo that write. Nested bodies retain their JSON structure. Path parameters are
 escaped and reject separators/traversal; full URLs are not valid path identifiers.
@@ -136,11 +136,11 @@ Compilation also returns `bindingPlan`:
 
 - `upsertArguments`: the exact input shape of `openseal.skills.upsert_binding`, with
   the base Skill ID/version, binding ID, expected revision, allowed actions, risk,
-  operation/hash restrictions, and host-owned `config.integration`.
+  operation restrictions, and host-owned `config.integration`.
 - `requiredAccess` and `requiresAccessReference`: identify the generic credential
   slot when the service requires authentication. No credential identity is invented.
 - `blocks`: stable operation names, input schemas, base action selection, and fixed
-  operation/hash arguments. These are reusable call templates; the platform exposes
+  operation arguments. These are reusable call templates; the platform exposes
   the shared read/write actions, not newly registered per-provider Skill definitions.
 - `state: prepared`: compilation has not performed a binding mutation.
 
@@ -160,18 +160,20 @@ and approval policy, and persists the contract and reference using the normal
 binding store. Existing database lifecycle/audit/revision checks apply. No new tables,
 credential store, public endpoint, or provisioning privilege are introduced.
 
-After upsert succeeds, select that exact binding ID/revision and call `api-inspect`
-to verify the hash. Execute a named block through `api-read` or
-`api-write` using:
+After upsert succeeds, call `api-inspect` to see the saved contract. Execute a named
+block through `api-read` or `api-write` using:
 
 ```json
-{"profileHash":"<compiled hash>","operation":"record-get","arguments":{"recordId":"record-123"}}
+{"operation":"record-get","arguments":{"recordId":"record-123"}}
 ```
+
+The call names only the operation. The runtime always uses the contract saved on the
+connection, so there is no hash to carry between steps, routines or runs.
 
 The platform input schema prohibits `integration` and credential transport keys;
 Cortex merges trusted binding configuration only after rejecting collisions.
-The runtime reconstructs and validates the bound contract, enforces its hash and
-operation effect, then injects the credential. No mutable runtime-global profile is
+The runtime reconstructs and validates the bound contract, enforces the
+operation's effect, then injects the credential. No mutable runtime-global profile is
 shared across bindings. Invalidate cached block revisions after updates.
 
 The platform rejects secret-like keys in non-secret configuration, including nested
@@ -187,7 +189,7 @@ published before deployment; this implementation does not publish them implicitl
 
 ## Standalone mounted-profile mode
 
-The original `manifest`, `profile`, and `profileHash` export remains available for
+The original `manifest` and `profile` export remains available for
 hosts that provision a service instance per profile. Extract the manifest, mount the
 profile read-only, and set `INTEGRATION_PROFILE=/path/to/profile.json` on the matching
 runtime image. That instance registers the profile's named operations plus
@@ -199,7 +201,7 @@ entrypoint; service identity is not used as the action's transport endpoint.
 Every standalone named operation accepts:
 
 ```json
-{"profileHash":"<hash from compile/describe>","arguments":{"recordId":"record-123"}}
+{"arguments":{"recordId":"record-123"}}
 ```
 
 Hashing uses Go's stable JSON serialization of the typed profile object. It

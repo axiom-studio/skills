@@ -42,8 +42,8 @@ func TestBindingPlanRoundTripAndStableRestrictions(t *testing.T) {
 		t.Fatal(args["allowedActions"])
 	}
 	restrictions := args["argumentRestrictions"].(map[string]interface{})["api-read"].(map[string]interface{})
-	if restrictions["profileHash"].(map[string]interface{})["const"] != Digest(p) {
-		t.Fatal("profile not pinned")
+	if _, ok := restrictions["profileHash"]; ok {
+		t.Fatal("restrictions still pin a profile hash")
 	}
 	if !reflect.DeepEqual(restrictions["operation"].(map[string]interface{})["enum"], []interface{}{"get-record"}) {
 		t.Fatal("operations not restricted")
@@ -56,7 +56,6 @@ func TestBoundRuntimeUsesConfiguredCredentialAndDoesNotResolveProfileTemplates(t
 	p := fixture()
 	p.Operations[0].Description = "{{bindings.integration-access.token}}"
 	cfg, _ := configFromPlan(t, p)
-	cfg["profileHash"] = Digest(p)
 	cfg["operation"] = "get-record"
 	cfg["arguments"] = map[string]interface{}{"recordId": "1"}
 	calls := 0
@@ -86,7 +85,6 @@ func TestBoundReadCannotExecuteWriteOrChangedContract(t *testing.T) {
 	p.Operations[0].Method = "DELETE"
 	p.Operations[0].Effect = "write"
 	cfg, _ := configFromPlan(t, p)
-	cfg["profileHash"] = Digest(p)
 	cfg["operation"] = "get-record"
 	cfg["arguments"] = map[string]interface{}{"recordId": "1"}
 	calls := 0
@@ -98,9 +96,9 @@ func TestBoundReadCannotExecuteWriteOrChangedContract(t *testing.T) {
 		t.Fatal("write accepted on read action", err)
 	}
 	a.Mode = "write"
-	cfg["profileHash"] = "outdated"
+	cfg["operation"] = "not-in-profile"
 	if _, err := a.Execute(context.Background(), &executor.StepDefinition{Config: cfg}, nil); err == nil {
-		t.Fatal("stale profile accepted")
+		t.Fatal("operation outside the bound profile accepted")
 	}
 	if calls != 0 {
 		t.Fatal("rejected calls reached network")

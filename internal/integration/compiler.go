@@ -19,7 +19,7 @@ func Compile(p *Profile) (map[string]interface{}, error) {
 	actions := map[string]interface{}{}
 	actions[p.Transport+"-describe"] = action(p.Transport+"-describe", "Inspect mounted integration contract", "read", object(map[string]interface{}{}), nil)
 	for _, op := range p.Operations {
-		schema := object(map[string]interface{}{"profileHash": map[string]interface{}{"type": "string", "const": hash}, "arguments": op.InputSchema}, "profileHash", "arguments")
+		schema := object(map[string]interface{}{"arguments": op.InputSchema}, "arguments")
 		actions[op.Name] = action(op.Name, op.Description, op.Effect, schema, p.Credential)
 	}
 	manifest := map[string]interface{}{
@@ -35,7 +35,7 @@ func Compile(p *Profile) (map[string]interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := map[string]interface{}{"manifest": string(data), "profile": p, "profileHash": hash}
+	result := map[string]interface{}{"manifest": string(data), "profile": p}
 	plan, planErr := BindingPlan(p)
 	if planErr != nil {
 		result["bindingPlanError"] = planErr.Error()

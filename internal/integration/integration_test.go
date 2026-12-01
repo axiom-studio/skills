@@ -50,7 +50,7 @@ func TestAPIMappingAndCredentialIsolation(t *testing.T) {
 		}
 		return response(200, `{"note":"echo secret-value","access_token":"other-secret","value":7}`), nil
 	})
-	result, err := r.Call(context.Background(), "get-record", r.Hash, map[string]interface{}{"recordId": "a b", "search": "a&b=1"}, "secret-value")
+	result, err := r.Call(context.Background(), "get-record", map[string]interface{}{"recordId": "a b", "search": "a&b=1"}, "secret-value")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,19 +63,18 @@ func TestInvalidCallsNeverReachNetwork(t *testing.T) {
 	calls := 0
 	r := fakeRuntime(t, fixture(), func(*http.Request) (*http.Response, error) { calls++; return response(200, `{}`), nil })
 	tests := []struct {
-		name, hash string
-		args       map[string]interface{}
+		name string
+		args map[string]interface{}
 	}{
-		{"get-record", "wrong", map[string]interface{}{"recordId": "1"}},
-		{"delete-record", r.Hash, map[string]interface{}{"recordId": "1"}},
-		{"get-record", r.Hash, map[string]interface{}{}},
-		{"get-record", r.Hash, map[string]interface{}{"recordId": 5}},
-		{"get-record", r.Hash, map[string]interface{}{"recordId": "1", "endpoint": "https://attacker.example"}},
-		{"get-record", r.Hash, map[string]interface{}{"recordId": "../admin"}},
-		{"get-record", r.Hash, map[string]interface{}{"recordId": "%2fadmin"}},
+		{"delete-record", map[string]interface{}{"recordId": "1"}},
+		{"get-record", map[string]interface{}{}},
+		{"get-record", map[string]interface{}{"recordId": 5}},
+		{"get-record", map[string]interface{}{"recordId": "1", "endpoint": "https://attacker.example"}},
+		{"get-record", map[string]interface{}{"recordId": "../admin"}},
+		{"get-record", map[string]interface{}{"recordId": "%2fadmin"}},
 	}
 	for _, tt := range tests {
-		if _, err := r.Call(context.Background(), tt.name, tt.hash, tt.args, "token"); err == nil {
+		if _, err := r.Call(context.Background(), tt.name, tt.args, "token"); err == nil {
 			t.Fatal("unsafe call accepted")
 		}
 	}
@@ -99,7 +98,7 @@ func TestWritesNeverRetryAndErrorsDoNotLeak(t *testing.T) {
 		}
 		return response(503, `{"error":"credential-secret"}`), nil
 	})
-	_, err := r.Call(context.Background(), op.Name, r.Hash, map[string]interface{}{"recordId": "1", "payload": map[string]interface{}{"value": 7}}, "credential-secret")
+	_, err := r.Call(context.Background(), op.Name, map[string]interface{}{"recordId": "1", "payload": map[string]interface{}{"value": 7}}, "credential-secret")
 	if err == nil || strings.Contains(err.Error(), "credential-secret") || calls != 1 {
 		t.Fatalf("err=%v calls=%d", err, calls)
 	}
@@ -147,13 +146,13 @@ func TestCompileIsDeterministicAndPinsPolicy(t *testing.T) {
 		t.Fatal(act)
 	}
 	inputs := act["inputSchema"].(map[string]interface{})["properties"].(map[string]interface{})
-	if inputs["profileHash"].(map[string]interface{})["const"] != a["profileHash"] {
-		t.Fatal("hash not enforced in manifest")
+	if _, ok := inputs["profileHash"]; ok {
+		t.Fatal("model input still carries a profile hash")
 	}
 	p.Operations[0].Path = "/v3/records/{id}"
 	c, _ := Compile(p)
-	if c["profileHash"] == a["profileHash"] {
-		t.Fatal("contract change did not invalidate hash")
+	if c["manifest"] == a["manifest"] {
+		t.Fatal("contract change did not change the compiled manifest")
 	}
 }
 func TestUnsupportedProfilesFailClosed(t *testing.T) {
@@ -183,7 +182,7 @@ func TestResponseBoundsAndSchemaMismatch(t *testing.T) {
 		p := fixture()
 		p.Operations[0].OutputSchema = schema(`{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}`)
 		r := fakeRuntime(t, p, func(*http.Request) (*http.Response, error) { return response(200, body), nil })
-		if _, err := r.Call(context.Background(), "get-record", r.Hash, map[string]interface{}{"recordId": "1"}, "token"); err == nil {
+		if _, err := r.Call(context.Background(), "get-record", map[string]interface{}{"recordId": "1"}, "token"); err == nil {
 			t.Fatal("invalid response accepted")
 		}
 	}
@@ -197,7 +196,7 @@ func TestAdapterResolvesCredentialFromBinding(t *testing.T) {
 	})
 	res := resolver.New(resolver.Config{Bindings: map[string]interface{}{"service-token": map[string]interface{}{"token": "from-binding"}}})
 	a := &Adapter{Runtime: r, Name: "get-record", Operation: "get-record"}
-	_, err := a.Execute(context.Background(), &executor.StepDefinition{Config: map[string]interface{}{"profileHash": r.Hash, "arguments": map[string]interface{}{"recordId": "1"}}}, res)
+	_, err := a.Execute(context.Background(), &executor.StepDefinition{Config: map[string]interface{}{"arguments": map[string]interface{}{"recordId": "1"}}}, res)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +230,7 @@ func TestFormAndTextBodies(t *testing.T) {
 			}
 			return response(200, "accepted"), nil
 		})
-		out, err := r.Call(context.Background(), op.Name, r.Hash, map[string]interface{}{"recordId": "1", "payload": tt.payload}, "token")
+		out, err := r.Call(context.Background(), op.Name, map[string]interface{}{"recordId": "1", "payload": tt.payload}, "token")
 		if err != nil || out["data"] != "accepted" {
 			t.Fatal(out, err)
 		}
