@@ -47,7 +47,9 @@ func TestPublishedSkillImagesUseDeclaredTags(t *testing.T) {
 	}
 }
 
-func TestGeneratedSkillImagesUseLatest(t *testing.T) {
+// Generated images name the exact runtime release. A moving tag can lag a
+// version bump, and the host then seals the old build under the new version.
+func TestGeneratedSkillImagesUseRuntimeVersion(t *testing.T) {
 	for _, transport := range []string{"api"} {
 		manifest, err := BaseManifest(transport, "Skill instructions")
 		if err != nil {
@@ -55,7 +57,7 @@ func TestGeneratedSkillImagesUseLatest(t *testing.T) {
 		}
 		definition := manifest["definition"].(map[string]interface{})
 		installer := definition["installers"].([]interface{})[0].(map[string]interface{})
-		if installer["package"] != "axiomstudio/skill-"+transport+":latest" {
+		if installer["package"] != "axiomstudio/skill-"+transport+":"+RuntimeVersion {
 			t.Fatalf("%s generated installer: %v", transport, installer)
 		}
 	}
@@ -63,7 +65,7 @@ func TestGeneratedSkillImagesUseLatest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(compiled["manifest"].(string), "package: axiomstudio/skill-api:latest") {
-		t.Fatal("compiled integration installer must use :latest")
+	if !strings.Contains(compiled["manifest"].(string), "package: axiomstudio/skill-api:"+RuntimeVersion+"\n") {
+		t.Fatal("compiled integration installer must use the exact runtime version")
 	}
 }

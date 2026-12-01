@@ -11,7 +11,7 @@ import (
 	"github.com/axiom-studio/skills.sdk/executor"
 )
 
-const RuntimeVersion = "0.2.4"
+const RuntimeVersion = "0.2.5"
 
 const AccessBinding = "integration-access"
 
