@@ -12,9 +12,9 @@ const MINUTE = 60000;
 // Tabs one browser may hold at once (the agent opens them to work in parallel).
 export const MAX_TABS = 6;
 const REF_GENERATION = /^s([1-9][0-9]*):e[1-9][0-9]*$/;
-const REQUEST_CREDENTIAL = 'openseal.skills.request_credential';
-const ASK_CREDENTIAL = `Do not hand off and do not use request_setup (the live browser is built in and needs no setup). Call ${REQUEST_CREDENTIAL} ` +
-  'with exactly the arguments in credentialRequest: the user saves it in their vault through an in-chat card and this work resumes when they do.';
+const REQUEST_CONNECTION = 'openseal.skills.request_connection';
+const ASK_CONNECTION = `Do not hand off and do not use request_setup (the live browser is built in and needs no setup). Call ${REQUEST_CONNECTION} ` +
+  'with exactly the arguments in connectionRequest: the user saves it through an in-chat card and this work resumes when they do.';
 
 // live-browser-fill-payment-card on a page that asks for no card details:
 // the site's saved card or other payment method is used instead.
@@ -22,15 +22,25 @@ const NO_CARD_FIELDS = ['This page has no card fields',
   'If the site shows a saved card or payment method, select it (live-browser-click) and place the order with live-browser-pay. ' +
   'Only use live-browser-fill-payment-card when the page asks for card details.'];
 
-// The exact request_credential arguments for a missing login, card or cap,
-// so the model never has to construct them.
-// type is the vault credential type request_credential asks for.
-function credentialRequest(type, reason, website) {
-  return { action: REQUEST_CREDENTIAL, arguments: { type, ...(website ? { website } : {}), reason } };
+// The exact request_connection arguments for a missing login, card or cap,
+// so the model never has to construct them. The kernel fills the fields of
+// both sign-in kinds itself.
+function connectionRequest(service, reason) {
+  return { action: REQUEST_CONNECTION, arguments: { app: { service: { ...service, kind: 'other' } }, reason } };
 }
+
+const CARD_SERVICE = { name: 'payment-card', title: 'Payment card', signIn: 'payment-card' };
 
 function siteName(origin) {
   try { return new URL(origin).hostname.replace(/^www\./, ''); } catch { return 'this site'; }
+}
+
+// A connection name (^[a-z][a-z0-9-]{0,39}$) for a site's login:
+// https://amazon.in -> amazon-in-login.
+function loginName(site) {
+  const base = siteName(site).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const name = /^[a-z]/.test(base) ? base : `site-${base}`;
+  return `${name.slice(0, 34).replace(/-+$/, '')}-login`;
 }
 
 // The login is requested for the page's site (https://www.amazon.in/... ->
@@ -38,7 +48,8 @@ function siteName(origin) {
 function missingLogin(origin) {
   const site = loginSite(origin);
   if (!site) return {};
-  return { credentialRequest: credentialRequest('http_basic_auth', `Add your ${siteName(site)} login so I can sign in and continue`, site) };
+  const service = { name: loginName(site), title: `${siteName(site)} login`, signIn: 'website-login', website: site };
+  return { connectionRequest: connectionRequest(service, `Add your ${siteName(site)} login so I can sign in and continue`) };
 }
 
 function requiredID(value, name) {
@@ -528,7 +539,7 @@ export class LiveBrowserService {
         const named = input.credential !== undefined && matchingLogins(logins, origin).length > 0;
         return { ...base, status: 'no_matching_login', message: named
           ? `The login "${input.credential}" is not saved for ${origin}. Call again without credential to use the login saved for this site.`
-          : `No saved login for ${origin || 'this page'}. ${ASK_CREDENTIAL} After it is saved, call live-browser-sign-in again. Never ask for the password in chat.`,
+          : `No saved login for ${origin || 'this page'}. ${ASK_CONNECTION} After it is saved, call live-browser-sign-in again. Never ask for the password in chat.`,
           ...(named ? {} : missingLogin(origin)) };
       }
       if (candidates.length > 1) {
@@ -547,16 +558,18 @@ export class LiveBrowserService {
             ` Keep using sessionId ${session.id}; the browser stays open on this page while you wait.` };
         case 'origin_changed':
           return { ...base, origin: topOrigin(live.page.url()) ?? '', status: 'no_matching_login', step: outcome.step,
-            message: `Sign-in moved to ${topOrigin(live.page.url()) ?? 'another site'}, which no saved login is for; nothing was typed there. ${ASK_CREDENTIAL} After it is saved, call live-browser-sign-in again. Never ask for the password in chat.`,
+            message: `Sign-in moved to ${topOrigin(live.page.url()) ?? 'another site'}, which no saved login is for; nothing was typed there. ${ASK_CONNECTION} After it is saved, call live-browser-sign-in again. Never ask for the password in chat.`,
             ...missingLogin(topOrigin(live.page.url())) };
         case 'no_code_field':
           throw notActionable('No one-time code field on this page', 'Take a new snapshot. If the site asks for the code elsewhere, open that step first.');
         case 'no_form':
           throw notActionable('No sign-in form on this page', "Click the site's Sign in link, take a new snapshot, then call live-browser-sign-in again.");
         default:
-          return { ...result, status: 'submitted', message: outcome.stillOnForm
-            ? 'The sign-in form is still shown, so the saved login may be wrong. Take a snapshot; if the site says the login is wrong, tell the user in chat and ask them to update that login in their vault.'
-            : 'The saved login was submitted. Take a new snapshot to confirm you are signed in.' };
+          if (outcome.stillOnForm) {
+            return { ...result, status: 'submitted', ...missingLogin(origin),
+              message: `The sign-in form is still shown, so the saved login may be wrong. Take a snapshot; if the site says the login is wrong, call ${REQUEST_CONNECTION} with exactly the arguments in connectionRequest so the user enters it again.` };
+          }
+          return { ...result, status: 'submitted', message: 'The saved login was submitted. Take a new snapshot to confirm you are signed in.' };
       }
     }, { exclusive: true });
   }
@@ -581,15 +594,15 @@ export class LiveBrowserService {
       }
       const merchant = topOrigin(live.page.url());
       if (!card) {
-        return { ...base, status: 'no_payment_card', message: `No saved payment card. ${ASK_CREDENTIAL} After it is saved, call live-browser-fill-payment-card again. Never ask for card details in chat.`,
-          credentialRequest: credentialRequest('payment_card', `Add your card so I can pay ${input.amount} ${input.currency}${merchant ? ` on ${siteName(merchant)}` : ''}`, merchant) };
+        return { ...base, status: 'no_payment_card', message: `No saved payment card. ${ASK_CONNECTION} After it is saved, call live-browser-fill-payment-card again. Never ask for card details in chat.`,
+          connectionRequest: connectionRequest(CARD_SERVICE, `Add your card so I can pay ${input.amount} ${input.currency}${merchant ? ` on ${siteName(merchant)}` : ''}`) };
       }
       if (card.refused) {
         return { ...base, status: 'spend_cap_exceeded', ...(card.remaining ? { remaining: card.remaining } : {}), ...(card.cap ? { cap: card.cap } : {}),
           ...(card.currency ? { capCurrency: card.currency } : {}), message: 'This charge is over the saved card\'s remaining spend cap (or in another currency). Nothing was filled. ' +
-          `Do not try another way. ${ASK_CREDENTIAL} After the cap is raised, call live-browser-fill-payment-card again.`,
-          credentialRequest: credentialRequest('payment_card', `Raise your card's spend cap to pay ${input.amount} ${input.currency}` +
-            (card.remaining ? ` (${card.remaining}${card.currency ? ` ${card.currency}` : ''} left)` : ''), merchant) };
+          `Do not try another way. ${ASK_CONNECTION} After the cap is raised, call live-browser-fill-payment-card again.`,
+          connectionRequest: connectionRequest(CARD_SERVICE, `Raise your card's spend cap to pay ${input.amount} ${input.currency}` +
+            (card.remaining ? ` (${card.remaining}${card.currency ? ` ${card.currency}` : ''} left)` : '')) };
       }
       // The card is charged what the order still costs after any balance,
       // wallet or gift card: the page's order total.
