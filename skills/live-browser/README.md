@@ -97,14 +97,16 @@ snapshots. Optional manifest slots:
   code only next to card fields. If the page's order total is higher than
   `amount`, nothing is filled (`amount_mismatch`).
 
-`no_matching_login`, `no_payment_card` and `spend_cap_exceeded` carry a
-`credentialRequest` with the exact arguments for
-`openseal.skills.request_credential` (`type` `http_basic_auth` with the page
-`website` origin, or `payment_card`, and a `reason`). The agent calls it so
-the user adds the login or card, or raises the cap, in their vault through an
-in-chat card, and the work resumes when they save it. The live browser is
-built in, so these are never Skill setup (`request_setup`) and never a
-handoff.
+`no_matching_login`, `no_payment_card`, `spend_cap_exceeded` and a sign-in
+that may have used a wrong login carry a `connectionRequest` with the exact
+arguments for `openseal.skills.request_connection`: `app.service` with a
+`name` (`amazon-in-login`, `payment-card`), `title`, `kind` `other` and
+`signIn` `website-login` (plus the page's `website` origin) or
+`payment-card`, and a `reason`. The kernel fills the fields of both kinds.
+The agent calls it so the user adds the login or card, or raises the cap,
+through an in-chat card, and the work resumes when they save it. The live
+browser is built in, so these are never Skill setup (`request_setup`) and
+never a handoff.
 
 An element the model cannot use (hidden or collapsed, covered by an overlay,
 stale reference, not editable, option missing, timed out waiting for it)

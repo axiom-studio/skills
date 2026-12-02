@@ -124,7 +124,7 @@ definition:
       wait for the reply, then call live-browser-sign-in with oneTimeCode.
       If the checkout already shows a saved card or payment method (saved
       cards, Amazon Pay balance, UPI, wallets), select it with
-      live-browser-click and place the order with live-browser-pay; no vault
+      live-browser-click and place the order with live-browser-pay; no saved
       card is needed. Use live-browser-fill-payment-card only when the page
       asks for card details (its snapshot has cardFields: true), right after
       that snapshot, passing what the card is charged (the checkout's order
@@ -146,10 +146,10 @@ definition:
       chat to approve in their bank app, then snapshot. Never click pay twice.
       no_matching_login, no_payment_card (returned only on a page with card
       fields) and spend_cap_exceeded mean: call
-      openseal.skills.request_credential with exactly the arguments in the
-      result's credentialRequest, so the user adds the login or card, or
-      raises the cap, in their vault through an in-chat card; this work
-      resumes when they save it. Never request_setup (this Skill is built
+      openseal.skills.request_connection with exactly the arguments in the
+      result's connectionRequest, so the user adds the login or card, or
+      raises the cap, through an in-chat card; this work resumes when they
+      save it. Never request_setup (this Skill is built
       in) and never a handoff. Never ask for passwords or card numbers in chat; the only
       secret you may ask for in chat is a one-time code the site just sent.
       When an action returns paused_by_user, the user has taken control: do
@@ -396,7 +396,7 @@ definition:
       timeout: 180000000000
     live-browser-sign-in:
       name: live-browser-sign-in
-      description: Sign in on the current page with the website login saved in the vault for this site (same scheme and registrable domain as the page, so a login for https://amazon.in also works on https://www.amazon.in). It fills the username and password (and an authenticator code when one is saved) and submits; you never see or type the values. Returns submitted, otp_required (the site sent an SMS or email code; ask the user for it in chat, then call again with oneTimeCode), choose_login (several logins; call again with credential), or no_matching_login (no saved login for this site; ask the user to add one with the in-chat setup form). Open the site's sign-in page first.
+      description: Sign in on the current page with the website login saved for this site (same scheme and registrable domain as the page, so a login for https://amazon.in also works on https://www.amazon.in). It fills the username and password (and an authenticator code when one is saved) and submits; you never see or type the values. Returns submitted, otp_required (the site sent an SMS or email code; ask the user for it in chat, then call again with oneTimeCode), choose_login (several logins; call again with credential), or no_matching_login (no saved login for this site; call openseal.skills.request_connection with the result''s connectionRequest). Open the site's sign-in page first.
       inputSchema:
         type: object
         additionalProperties: false
@@ -416,16 +416,25 @@ definition:
           logins: {type: array, items: {type: string}, description: 'For choose_login, the saved logins for this site.'}
           step: {type: string, enum: [username, password, one_time_code]}
           retry: {type: boolean, description: 'For otp_required, the previous code was not accepted.'}
-          credentialRequest:
+          connectionRequest:
             type: object
-            description: 'For a missing login, card or spend cap: call this action with these exact arguments.'
+            description: 'For a missing or wrong login, a missing card or a spend cap: call this action with these exact arguments.'
             properties:
               action: {type: string}
               arguments:
                 type: object
                 properties:
-                  type: {type: string, enum: [http_basic_auth, payment_card]}
-                  website: {type: string}
+                  app:
+                    type: object
+                    properties:
+                      service:
+                        type: object
+                        properties:
+                          name: {type: string}
+                          title: {type: string}
+                          kind: {type: string, enum: [other]}
+                          signIn: {type: string, enum: [website-login, payment-card]}
+                          website: {type: string}
                   reason: {type: string}
           url: {type: string}
           title: {type: string}
@@ -467,7 +476,7 @@ definition:
       timeout: 180000000000
     live-browser-fill-payment-card:
       name: live-browser-fill-payment-card
-      description: 'Fill the payment card saved in the vault into the current checkout''s card fields (number, expiry, security code, cardholder name; also inside the checkout''s payment processor frames such as Stripe or Razorpay). It never submits and you never see the values. Pass what the card is charged as amount and currency (the checkout''s order total after any balance, wallet or gift card; more than zero); the card''s spend cap is checked against it. Use it only when the page asks for card details (the latest snapshot, taken right before, has cardFields: true). If the site already shows a saved card or payment method, do not use it: select that method with live-browser-click and place the order with live-browser-pay. Returns not_actionable when the page has no card fields (nothing is looked up or charged), card_filled, amount_mismatch (the page charges more than amount; nothing filled), spend_cap_exceeded (call openseal.skills.request_credential with the result''s credentialRequest so the user raises the cap) or no_payment_card (the page has card fields but no card is saved: call openseal.skills.request_credential with the result''s credentialRequest).'
+      description: 'Fill the saved payment card into the current checkout''s card fields (number, expiry, security code, cardholder name; also inside the checkout''s payment processor frames such as Stripe or Razorpay). It never submits and you never see the values. Pass what the card is charged as amount and currency (the checkout''s order total after any balance, wallet or gift card; more than zero); the card''s spend cap is checked against it. Use it only when the page asks for card details (the latest snapshot, taken right before, has cardFields: true). If the site already shows a saved card or payment method, do not use it: select that method with live-browser-click and place the order with live-browser-pay. Returns not_actionable when the page has no card fields (nothing is looked up or charged), card_filled, amount_mismatch (the page charges more than amount; nothing filled), spend_cap_exceeded (call openseal.skills.request_connection with the result''s connectionRequest so the user raises the cap) or no_payment_card (the page has card fields but no card is saved: call openseal.skills.request_connection with the result''s connectionRequest).'
       inputSchema:
         type: object
         additionalProperties: false
@@ -490,16 +499,25 @@ definition:
           remaining: {type: string}
           cap: {type: string}
           capCurrency: {type: string}
-          credentialRequest:
+          connectionRequest:
             type: object
-            description: 'For a missing login, card or spend cap: call this action with these exact arguments.'
+            description: 'For a missing or wrong login, a missing card or a spend cap: call this action with these exact arguments.'
             properties:
               action: {type: string}
               arguments:
                 type: object
                 properties:
-                  type: {type: string, enum: [http_basic_auth, payment_card]}
-                  website: {type: string}
+                  app:
+                    type: object
+                    properties:
+                      service:
+                        type: object
+                        properties:
+                          name: {type: string}
+                          title: {type: string}
+                          kind: {type: string, enum: [other]}
+                          signIn: {type: string, enum: [website-login, payment-card]}
+                          website: {type: string}
                   reason: {type: string}
           url: {type: string}
           title: {type: string}

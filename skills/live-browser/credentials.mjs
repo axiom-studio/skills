@@ -7,7 +7,7 @@ import { siteOf } from '@axiom/live-browser';
 // skipped silently and every error message is fixed text.
 
 // Manifest credential slots. Several website logins per tenant (Amazon,
-// Flipkart, ...): the host binds up to this many http_basic_auth references.
+// Flipkart, ...): the host binds up to this many website-login connections.
 export const LOGIN_SLOTS = Object.freeze(Array.from({ length: 8 }, (_, index) => `website-login-${index + 1}`));
 export const CARD_SLOT = 'payment-card';
 

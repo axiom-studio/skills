@@ -481,7 +481,7 @@ const noSecrets = result => { const text = JSON.stringify(result); for (const se
 const amazonLogin = { 'website-login-1': JSON.stringify({ username: 'kev@example.com', password: 'Hunter2-Secret!', website: 'https://www.amazon.in, https://amazon.in', name: 'Amazon India' }) };
 const savedCard = { 'payment-card': JSON.stringify({ cardholderName: 'Kev K', number: '4242424242424242', expiryMonth: '07', expiryYear: '2029', cvc: '123' }) };
 
-test('sign-in without a saved login for this exact site gives the exact in-chat credential request, never a handoff', async () => {
+test('sign-in without a saved login for this exact site gives the exact in-chat connection request, never a handoff', async () => {
   const h = harness();
   await h.run('live-browser-start', { url: 'https://www.amazon.in/ap/signin' });
   const none = await h.run('live-browser-sign-in', { sessionId: 'b-1' });
@@ -489,9 +489,10 @@ test('sign-in without a saved login for this exact site gives the exact in-chat 
   assert.equal(none.origin, 'https://www.amazon.in');
   assert.equal(none.requiresHuman, false);
   assert.match(none.message, /do not use request_setup/);
-  assert.match(none.message, /openseal\.skills\.request_credential/);
-  assert.deepEqual(none.credentialRequest, { action: 'openseal.skills.request_credential',
-    arguments: { type: 'http_basic_auth', website: 'https://amazon.in', reason: 'Add your amazon.in login so I can sign in and continue' } });
+  assert.match(none.message, /openseal\.skills\.request_connection/);
+  assert.deepEqual(none.connectionRequest, { action: 'openseal.skills.request_connection',
+    arguments: { app: { service: { name: 'amazon-in-login', title: 'amazon.in login', kind: 'other', signIn: 'website-login', website: 'https://amazon.in' } },
+      reason: 'Add your amazon.in login so I can sign in and continue' } });
   assert.match(none.message, /Do not hand off/);
   await h.run('live-browser-navigate', { sessionId: 'b-1', url: 'https://www.amazon.in.evil.example/ap/signin' });
   const lookalike = await h.run('live-browser-sign-in', { sessionId: 'b-1' }, 'run-1', amazonLogin);
@@ -523,6 +524,18 @@ test('sign-in fills the saved login, returns otp_required, and a later turn comp
   assert.equal(second.step, 'one_time_code');
   assert.deepEqual(page.typed.at(-2), ['[data-live-signin="otp"]', '482913']);
   noSecrets(second);
+  await h.service.closeAll();
+});
+
+test('a sign-in form still shown after submitting asks to enter the login again', async () => {
+  const h = harness();
+  await h.run('live-browser-start', { url: 'https://www.amazon.in/ap/signin' });
+  h.pages[0].scans.push({ username: true, password: true, submit: true }, { username: true, password: true, submit: true });
+  const result = await h.run('live-browser-sign-in', { sessionId: 'b-1' }, 'run-1', amazonLogin);
+  assert.equal(result.status, 'submitted');
+  assert.match(result.message, /may be wrong/);
+  assert.equal(result.connectionRequest.arguments.app.service.name, 'amazon-in-login');
+  noSecrets(result);
   await h.service.closeAll();
 });
 
@@ -565,7 +578,7 @@ test('a one-time code page is not handed off automatically; a CAPTCHA still is',
   await h.service.closeAll();
 });
 
-test('the saved card: in-chat credential request when missing, spend cap and amount checks, filled card is never shown', async () => {
+test('the saved card: in-chat connection request when missing, spend cap and amount checks, filled card is never shown', async () => {
   const h = harness();
   await h.run('live-browser-start', { url: 'https://www.amazon.in/checkout' });
   const page = h.pages[0];
@@ -573,13 +586,13 @@ test('the saved card: in-chat credential request when missing, spend cap and amo
   page.cardScan = { number: { select: false, placeholder: '', maxLength: 0, options: [] } };
   const missing = await pay({});
   assert.equal(missing.status, 'no_payment_card');
-  assert.match(missing.message, /openseal\.skills\.request_credential/);
-  assert.equal(missing.credentialRequest.action, 'openseal.skills.request_credential');
-  assert.equal(missing.credentialRequest.arguments.type, 'payment_card');
+  assert.match(missing.message, /openseal\.skills\.request_connection/);
+  assert.equal(missing.connectionRequest.action, 'openseal.skills.request_connection');
+  assert.deepEqual(missing.connectionRequest.arguments.app, { service: { name: 'payment-card', title: 'Payment card', kind: 'other', signIn: 'payment-card' } });
   const capped = await pay({ 'payment-card': JSON.stringify({ error: 'spend_cap_exceeded', remaining: '1000.00', cap: '5000', currency: 'INR' }) });
   assert.deepEqual([capped.status, capped.remaining, capped.cap, capped.capCurrency], ['spend_cap_exceeded', '1000.00', '5000', 'INR']);
-  assert.equal(capped.credentialRequest.arguments.type, 'payment_card');
-  assert.match(capped.credentialRequest.arguments.reason, /spend cap/);
+  assert.equal(capped.connectionRequest.arguments.app.service.signIn, 'payment-card');
+  assert.match(capped.connectionRequest.arguments.reason, /spend cap/);
   assert.match(capped.message, /After the cap is raised/);
   page.bodyText = 'Items: ₹4,000.00\nOrder Total: ₹4,910.00';
   const mismatch = await pay(savedCard);
@@ -594,7 +607,7 @@ test('the saved card: in-chat credential request when missing, spend cap and amo
   const stale = await pay({ 'payment-card': JSON.stringify({ status: 'no_card_fields' }) }, '4910.00');
   assert.equal(stale.status, 'not_actionable', 'the host released no card: the latest snapshot showed no card fields');
   assert.match(stale.hint, /new snapshot of the card form/);
-  assert.ok(!('credentialRequest' in stale));
+  assert.ok(!('connectionRequest' in stale));
   page.cardScan = { number: { select: false, placeholder: '', maxLength: 0, options: [] }, exp: { select: false, placeholder: 'mm / yy', maxLength: 7, options: [] },
     cvc: { select: false, placeholder: 'cvc', maxLength: 4, options: [] } };
   const filled = await pay(savedCard, '4910.00');
@@ -634,8 +647,8 @@ test('a saved-methods page: not_actionable before any card lookup, and the snaps
   assert.equal(result.reason, 'This page has no card fields');
   assert.match(result.hint, /select it \(live-browser-click\) and place the order with live-browser-pay/);
   assert.match(result.hint, /Only use live-browser-fill-payment-card when the page asks for card details/);
-  assert.doesNotMatch(JSON.stringify(result), /request_credential|no_payment_card/);
-  assert.ok(!('credentialRequest' in result));
+  assert.doesNotMatch(JSON.stringify(result), /request_connection|no_payment_card/);
+  assert.ok(!('connectionRequest' in result));
   assert.equal(looked, 0, 'the bound card was never looked at');
   assert.deepEqual(page.typed, []);
   // A card form on the same page is filled.
