@@ -29,6 +29,12 @@ export function browserIntervention(reason, summary) {
   return { type: 'browser_handoff', reason, summary: text || REASONS[reason], actionLabel: 'Take control' };
 }
 
+const CHALLENGE_FRAMES = [
+  'iframe[title*="reCAPTCHA" i]:not([src*="size=invisible"])',
+  'iframe[title*="hCaptcha" i]:not([src*="size=invisible"])',
+  'iframe[title*="Human verification" i]',
+].join(', ');
+
 async function visible(resolve) {
   try { return await resolve().first().isVisible(); } catch { return false; }
 }
@@ -39,7 +45,9 @@ export async function detectBrowserIntervention(page) {
   if (await visible(() => page.getByRole('textbox', { name: /^(verification code|one.time code|security code|enter code)$/i }))) {
     return 'verification';
   }
-  if (await visible(() => page.locator('iframe[title*="reCAPTCHA"], iframe[title*="hCaptcha"], iframe[title*="Human verification"]'))) {
+  // An invisible captcha's badge frame (size=invisible) is only a notice; its
+  // challenge frame becomes visible when the site actually asks.
+  if (await visible(() => page.locator(CHALLENGE_FRAMES))) {
     return 'challenge';
   }
   // A navigation link saying "Sign in" is not evidence of a blocked task.
