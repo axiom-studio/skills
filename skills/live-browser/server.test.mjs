@@ -135,7 +135,11 @@ test('2.0.0 needs no volume and its image is a browser pool pod running the slot
   assert.doesNotMatch(manifest, /^ {4}storage:/m, 'the pool restores and saves the profile; no per-tenant volume');
   assert.doesNotMatch(manifest, /axiom-live-browser/);
   const dockerfile = readFileSync(new URL('./Dockerfile', import.meta.url), 'utf8');
-  assert.match(dockerfile, /^ARG SLOT_SERVER_IMAGE=localhost:5111\/axiomstudio\/openseal-chat-sandbox:dev$/m);
+  // A released chat sandbox image, pinned by digest: the slot server with
+  // transparent egress (--transparent-egress, Cortex v2.3.162 and later).
+  assert.match(dockerfile, /^ARG SLOT_SERVER_IMAGE=docker\.io\/axiomstudio\/openseal-chat-sandbox:v2\.3\.(16[2-9]|1[7-9][0-9])@sha256:[0-9a-f]{64}$/m);
+  // nft and ip set up each slot's transparent egress.
+  assert.match(dockerfile, /^ {4}nftables iproute2 \\$/m);
   assert.match(dockerfile, /^FROM \$\{SLOT_SERVER_IMAGE\} AS slot$/m);
   assert.match(dockerfile, /^COPY --from=slot \/usr\/local\/bin\/chat-sandbox \/usr\/local\/bin\/chat-sandbox$/m);
   assert.match(dockerfile, /^ENTRYPOINT \["\/usr\/bin\/tini", "--", "\/usr\/local\/bin\/chat-sandbox"\]$/m);

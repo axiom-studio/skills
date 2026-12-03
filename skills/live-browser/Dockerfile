@@ -3,7 +3,7 @@
 # as that slot's user. The slot server comes from the chat sandbox image of
 # the same Cortex build: the published chat sandbox image of a Cortex release,
 # pinned by digest. A local build can pass its own with --build-arg.
-ARG SLOT_SERVER_IMAGE=docker.io/axiomstudio/openseal-chat-sandbox:v2.3.80@sha256:8a9f0940006bf5650c91615403385061281521e31dfff787ba214d71ffd54ea5
+ARG SLOT_SERVER_IMAGE=docker.io/axiomstudio/openseal-chat-sandbox:v2.3.166@sha256:a4108fef283a343f5db5b09f8427e54ea5b8098872372c93eeb1d93969775d1f
 FROM ${SLOT_SERVER_IMAGE} AS slot
 
 # Release bumps only change the "version" fields; blank them so the npm layer
@@ -19,6 +19,7 @@ FROM node:22-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgtk-3-0 libdbus-glib-1-2 libasound2 libx11-xcb1 libxt6 fonts-liberation \
     pulseaudio pulseaudio-utils ffmpeg xvfb xdotool openbox x11-utils x11vnc ca-certificates tini \
+    nftables iproute2 \
     && rm -rf /var/lib/apt/lists/*
 
 # Camoufox (~2.6 GB) is copied before anything from the repository, so it is
