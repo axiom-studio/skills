@@ -45,6 +45,7 @@ definition:
       - live-browser-snapshot
       - live-browser-click
       - live-browser-fill
+      - live-browser-upload
       - live-browser-select
       - live-browser-scroll
       - live-browser-screenshot
@@ -97,6 +98,12 @@ definition:
       close the overlay, scroll, or take a new snapshot, then try again.
       Rich text boxes (contenteditable, such as comment editors) can be filled
       directly; if one is collapsed, click it first and snapshot.
+      To attach a file the page asks for (a CV, cover letter, photo or
+      document), use live-browser-upload with the path of the file in this
+      chat (for example drafts/cv.docx) and as target the file field or the
+      button that opens the file picker ("Attach", "Upload"). Never type a
+      path into a file field and never paste a file's text instead of
+      attaching it.
       After filling any field that offers suggestions (address, ZIP code,
       airport, city, date picker), take a snapshot and confirm the selected
       value matches the user's intent; for example "95131" can autocomplete to
@@ -328,6 +335,27 @@ definition:
           value: {type: string, maxLength: 20000}
           intent: *intent
         required: [sessionId, target, value, intent]
+      outputSchema: *status_output
+      permissions: [browser:interact]
+      idempotency: required
+      retry: {maxAttempts: 1}
+      risk: write
+      sideEffect: write
+      repeatable: true
+      semanticArguments: {target: target, intent: intent}
+      timeout: 180000000000
+    live-browser-upload:
+      name: live-browser-upload
+      description: 'Attach a file from this chat (for example a CV you wrote to drafts/cv.docx) to a file field from the latest snapshot. Target the file field itself or the control that opens the site''s file picker ("Attach", "Upload", a drop zone); the picker gets the file and is never shown. Files of up to 100 MB. It never submits; snapshot afterwards to check the page shows the file.'
+      inputSchema:
+        type: object
+        additionalProperties: false
+        properties:
+          sessionId: *session_id
+          target: *target
+          file: {type: file, description: 'The file to attach.'}
+          intent: *intent
+        required: [sessionId, target, file, intent]
       outputSchema: *status_output
       permissions: [browser:interact]
       idempotency: required

@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { addBrowserControlService, browserAuthorizer, BrowserSessionAPI, grpc, guardPlaywrightNullResponse, PersistentBrowserProfile, profileAuthorizer, PROFILE_ROOT, protoLoader, slotProxy } from '@axiom/live-browser';
 import { schemas, validateInput } from './actions.mjs';
-import { LiveBrowserService } from './service.mjs';
+import { LiveBrowserService, MAX_UPLOAD_BYTES } from './service.mjs';
 
 export const SKILL_ID = 'skill-live-browser';
 export const SKILL_VERSION = '2.3.0';
@@ -34,6 +34,9 @@ export function operatorConfig(context) {
   const values = decodeStruct(context?.config);
   return { proxies: typeof values.proxies === 'string' ? values.proxies : '' };
 }
+// A call may carry one file to upload, base64 inside its JSON input: room
+// for the largest file plus the call's other fields.
+export const MAX_REQUEST_BYTES = Math.ceil(MAX_UPLOAD_BYTES / 3) * 4 + (1 << 20);
 export const DEFAULT_BROWSER_API_URL = 'http://sentinel.axiomcd.svc.cluster.local/orchestrator/agent/browser/v1/';
 
 function decode(values = {}) {
@@ -131,7 +134,7 @@ export async function serve(env = process.env) {
     profile: new PersistentBrowserProfile({ root: profileRoot }),
   });
   const definition = protoLoader.loadSync(fileURLToPath(new URL('./skill.proto', import.meta.url)), { keepCase: true });
-  const server = new grpc.Server();
+  const server = new grpc.Server({ 'grpc.max_receive_message_length': MAX_REQUEST_BYTES });
   server.addService(grpc.loadPackageDefinition(definition).axiom.skill.v1.SkillService.service, handlers(service));
   addBrowserControlService(server, service);
   const port = Number(env.SKILL_PORT || 50051);

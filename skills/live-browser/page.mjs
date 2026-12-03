@@ -195,6 +195,11 @@ export const SETTLE_JS = `() => new Promise((resolve) => {
   observer.observe(document.documentElement, {subtree: true, childList: true, attributes: true, characterData: true});
 })`;
 
+const UPLOAD_HINT = 'Attach files with live-browser-upload: target the file field or the button that opens the file picker ' +
+  '(for example "Attach" or "Upload") from a new snapshot.';
+// How long a click may take to open the site's file picker.
+const FILE_PICKER_MS = 5000;
+
 // Fields the agent must never fill: the user enters these during a handoff.
 const SENSITIVE_FIELD = /(password|passcode|one-time-code|cc-|card|cvc|cvv|security code|iban|ssn|social security)/i;
 
@@ -348,6 +353,9 @@ export class LivePage {
   async fill({ target, value }) {
     if (typeof value !== 'string' || value.length > 20000) throw exposed('Invalid value');
     const { element, locator } = this.#resolve(target);
+    // Clicking a file field would open the site's file picker in the live
+    // view; files go through live-browser-upload.
+    if (element.state?.type === 'file') throw notActionable('This is a file field', UPLOAD_HINT);
     const semantics = `${element.name} ${element.state?.type ?? ''} ${element.state?.autocomplete ?? ''}`;
     if (SENSITIVE_FIELD.test(semantics)) {
       throw notActionable('This field is for a password, payment or identity value. Call live-browser-request-handoff so the user enters it.',
@@ -389,6 +397,32 @@ export class LivePage {
       this.#elements.clear();
       return { retained: typeof actual === 'string' && normalized(actual) === normalized(value), ...(focus === 'editable' ? { editor: 'rich_text' } : {}) };
     });
+  }
+
+  // Attaches files (local paths) to the target: a file field itself, or the
+  // control that opens the site's file picker (an "Attach" button, a drop
+  // zone). That picker is answered with the files and never shown. Nothing
+  // is submitted.
+  async upload({ target }, files) {
+    const { locator } = this.#resolve(target);
+    await this.#element(async () => {
+      const fileField = await locator.evaluate(e => e.tagName === 'INPUT' && e.type === 'file', undefined, { timeout: 5000 });
+      if (fileField) {
+        await locator.setInputFiles(files, { timeout: 10000 });
+        return;
+      }
+      const picker = this.#page.waitForEvent('filechooser', { timeout: FILE_PICKER_MS });
+      picker.catch(() => {});
+      try {
+        const point = await this.#center(locator);
+        await this.#page.mouse.click(point.x, point.y);
+      } catch { await locator.click({ timeout: 5000 }); }
+      let chooser;
+      try { chooser = await picker; } catch { throw notActionable('No file picker opened', UPLOAD_HINT); }
+      await chooser.setFiles(files, { timeout: 10000 });
+    });
+    await this.settle();
+    this.#elements.clear();
   }
 
   async #focusKind() {
