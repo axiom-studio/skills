@@ -74,7 +74,8 @@ RUN rm -f ./*.test.mjs && chmod 755 entrypoint.sh \
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 
 COPY --from=slot /usr/local/bin/chat-sandbox /usr/local/bin/chat-sandbox
-RUN mkdir -p /workspace
+# /run/secrets is where the slot server shows each slot's secrets tmpfs.
+RUN mkdir -p /workspace /run/secrets
 WORKDIR /workspace
 EXPOSE 8080
 # The runtime the slot server starts in each slot: what release checks run to

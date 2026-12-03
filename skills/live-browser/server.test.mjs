@@ -140,6 +140,8 @@ test('2.0.0 needs no volume and its image is a browser pool pod running the slot
   assert.match(dockerfile, /^ARG SLOT_SERVER_IMAGE=docker\.io\/axiomstudio\/openseal-chat-sandbox:v2\.3\.(16[2-9]|1[7-9][0-9])@sha256:[0-9a-f]{64}$/m);
   // nft and ip set up each slot's transparent egress.
   assert.match(dockerfile, /^ {4}nftables iproute2 \\$/m);
+  // The slot server mounts each slot's secrets tmpfs there and needs it made.
+  assert.match(dockerfile, /^RUN mkdir -p \/workspace \/run\/secrets$/m);
   assert.match(dockerfile, /^FROM \$\{SLOT_SERVER_IMAGE\} AS slot$/m);
   assert.match(dockerfile, /^COPY --from=slot \/usr\/local\/bin\/chat-sandbox \/usr\/local\/bin\/chat-sandbox$/m);
   assert.match(dockerfile, /^ENTRYPOINT \["\/usr\/bin\/tini", "--", "\/usr\/local\/bin\/chat-sandbox"\]$/m);
@@ -167,11 +169,11 @@ test('in a slot the runtime uses the slot proxy, the slot profile and the relaye
   assert.throws(() => serviceOptions({ LIVE_BROWSER_SLOT_PROXY: 'http://user:pass@proxy.example:8080' }), /slot proxy is invalid/);
 });
 
-test('the version is 2.4.2 in every place a release names it', () => {
-  assert.equal(SKILL_VERSION, '2.4.2');
-  assert.match(manifest, /^  version: 2\.4\.2$/m);
-  assert.match(manifest, /^    resolvedVersion: 2\.4\.2$/m);
-  assert.match(manifest, /^      package: axiomstudio\/skill-live-browser:2\.4\.2$/m);
+test('the version is 2.4.3 in every place a release names it', () => {
+  assert.equal(SKILL_VERSION, '2.4.3');
+  assert.match(manifest, /^  version: 2\.4\.3$/m);
+  assert.match(manifest, /^    resolvedVersion: 2\.4\.3$/m);
+  assert.match(manifest, /^      package: axiomstudio\/skill-live-browser:2\.4\.3$/m);
   assert.equal(JSON.parse(readFileSync(new URL('./package.json', import.meta.url))).version, SKILL_VERSION);
   const lock = JSON.parse(readFileSync(new URL('./package-lock.json', import.meta.url)));
   assert.equal(lock.version, SKILL_VERSION);
