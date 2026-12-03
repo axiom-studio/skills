@@ -396,7 +396,9 @@ export class LivePage {
       await this.#page.keyboard.press('Backspace');
       if (value) await this.#page.keyboard.type(value, { delay: 8 });
       const actual = await this.#page.evaluate(`(${FOCUSED_VALUE_JS})()`).catch(() => null);
-      this.#elements.clear();
+      // References stay valid: typing into one field leaves the others in
+      // place, so fills of one form can run together. A field the page
+      // removed matches no data-live-ref, so acting on it is not actionable.
       return { retained: typeof actual === 'string' && normalized(actual) === normalized(value), ...(focus === 'editable' ? { editor: 'rich_text' } : {}) };
     });
   }
@@ -445,7 +447,6 @@ export class LivePage {
       throw notActionable('Option not found', 'Use the option value or visible label from the page; for a custom dropdown, click it open and click the option.');
     }
     await this.settle();
-    this.#elements.clear();
     return { selected: selected.length };
   }
 

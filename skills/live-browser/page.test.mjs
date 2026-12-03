@@ -79,6 +79,18 @@ test('fill types into fields but refuses payment, password and identity fields',
   assert.equal(events.filter(e => e[0] === 'type').length, 1);
 });
 
+test('fills and selects keep the snapshot references, so one form fills in parallel', async () => {
+  const { page } = fakePage(raw);
+  const live = new LivePage(page);
+  await live.snapshot();
+  const [from, cabin] = await Promise.all([live.fill({ target: 's1:e1', value: 'Mumbai' }), live.select({ target: 's1:e5', value: 'Economy' })]);
+  assert.deepEqual([from, cabin], [{ retained: true }, { selected: 1 }]);
+  assert.deepEqual(await live.fill({ target: 's1:e1', value: 'Delhi' }), { retained: true });
+  // A click may change the page, so its references are gone afterwards.
+  await live.click({ target: 's1:e1' });
+  await assert.rejects(live.fill({ target: 's1:e1', value: 'Pune' }), /stale/);
+});
+
 test('select, coordinate click and scroll are bounded', async () => {
   const { page, events } = fakePage(raw);
   const live = new LivePage(page);
