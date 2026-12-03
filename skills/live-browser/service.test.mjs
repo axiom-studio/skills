@@ -411,9 +411,11 @@ test('upload writes the handed-over file under its own name and sets it on the f
   assert.equal(existsSync(path), false, 'closing the browser removes its uploads');
 });
 
-test('sessions of other conversations queue for the one browser profile', async () => {
+test('sessions of other conversations queue while the one browser is in use', async () => {
   const h = harness({ profileWaitMs: 2000 });
   const first = await h.run('live-browser-start', { url: 'https://web.whatsapp.com/' });
+  await h.service.execute('live-browser-listen', { runID: 'run-1', agentID: 'agent-1',
+    input: { sessionId: first.sessionId, state: 'on', displayName: 'Ada', speakerLabel: 'Meeting participant' }, bindings: {} });
   h.conversation.id = 'conv-2';
   let secondDone = false;
   const second = h.run('live-browser-start', { url: 'https://mail.example.com/' }, 'run-2').then(result => { secondDone = true; return result; });
@@ -430,9 +432,31 @@ test('sessions of other conversations queue for the one browser profile', async 
   await h.service.closeAll();
 });
 
+test('an idle browser of another conversation gives way to a new start; a working one does not', async () => {
+  const h = harness({ profileWaitMs: 2000 });
+  await h.run('live-browser-start', { url: 'https://web.whatsapp.com/' });
+  h.conversation.id = 'conv-2';
+  const second = await h.run('live-browser-start', { url: 'https://mail.example.com/' }, 'run-2');
+  assert.equal(second.sessionId, 'b-2');
+  assert.equal(second.status, 'automating');
+  assert.ok(h.calls.some(call => call[0] === 'revoke' && call[1] === 'b-1'), 'the idle browser was closed');
+  assert.equal(h.service.size, 1);
+  // Waiting for the user keeps a browser: the next conversation waits for it.
+  assert.equal((await h.run('live-browser-request-handoff', { sessionId: second.sessionId, reason: 'payment', summary: 'Pay for the order.' }, 'run-2')).status, 'awaiting_user');
+  h.conversation.id = 'conv-3';
+  let thirdDone = false;
+  const third = h.run('live-browser-start', {}, 'run-3').then(result => { thirdDone = true; return result; }, error => error);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(thirdDone, false, 'waits while the browser waits for the user');
+  await h.service.closeAll();
+  await third;
+});
+
 test('a start that cannot get the profile in time revokes its session and says the browser is busy', async () => {
   const h = harness({ profileWaitMs: 30 });
-  await h.run('live-browser-start', {});
+  const first = await h.run('live-browser-start', {});
+  await h.service.execute('live-browser-listen', { runID: 'run-1', agentID: 'agent-1',
+    input: { sessionId: first.sessionId, state: 'on', displayName: 'Ada', speakerLabel: 'Meeting participant' }, bindings: {} });
   h.conversation.id = 'conv-2';
   await assert.rejects(h.run('live-browser-start', {}, 'run-2'), /in use by another task/);
   assert.ok(h.calls.some(call => call[0] === 'revoke' && call[1] === 'b-2'));

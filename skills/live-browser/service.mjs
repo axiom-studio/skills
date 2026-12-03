@@ -186,8 +186,10 @@ export class LiveBrowserService {
         return this.#reattach(open, input);
       }
     }
-    // The tenant's profile is open in at most one browser: wait for the
-    // current one (another conversation's) to close.
+    // The tenant's profile is open in at most one browser. Browsers stay
+    // open between replies, so another conversation's browser that nobody
+    // is using gives way; one that is in use is waited for.
+    await Promise.all([...this.#sessions.values()].filter(open => this.#idle(open)).map(open => this.close(open)));
     let release;
     try {
       await this.#profile.load();
@@ -528,6 +530,14 @@ export class LiveBrowserService {
   #waiting(session) {
     const status = session.handoff?.status;
     return status === 'awaiting_user' || status === 'human' || (session.busy ?? 0) > 0 || (session.replyUntil ?? 0) > this.#options.now();
+  }
+
+  // Idle: up and running, with no action, person, handoff, call or bank
+  // code page holding it.
+  #idle(session) {
+    const paying = session.payment && session.payment.until >= this.#options.now();
+    return !session.closing && Boolean(session.context) && !this.#waiting(session) && !(session.opening > 0) &&
+      session.audio?.listening !== true && !paying;
   }
 
   #arm(session) {
