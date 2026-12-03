@@ -102,6 +102,8 @@ test('navigation accepts only HTTP(S) URLs without credentials; challenges are t
   assert.deepEqual(detectChallenges('Enter your verification code'), ['mfa']);
   assert.deepEqual(detectChallenges('Checking your browser before accessing'), ['anti_bot']);
   assert.deepEqual(detectChallenges('Our Cloudflare outage report and 2FA guide'), []);
+  assert.deepEqual(detectChallenges("Please complete the CAPTCHA. I'm not a robot"), ['captcha']);
+  assert.deepEqual(detectChallenges('This site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply.'), []);
 });
 
 const notActionable = pattern => error => error.notActionable === true && error.expose === true && pattern.test(error.reason) && error.hint.length > 0;

@@ -96,7 +96,9 @@ export const MAX_MODEL_SCREENSHOT = 1024 * 1024;
 const REF = /^s([1-9][0-9]*):e([1-9][0-9]*)$/;
 
 export const CHALLENGES = Object.freeze({
-  captcha: /\b(captcha|recaptcha|hcaptcha|verify you are human)\b/i,
+  // A request to solve one, never the vendor's name alone: forms protected by
+  // an invisible reCAPTCHA say "protected by reCAPTCHA" and ask nothing.
+  captcha: /\b(verify (that )?you(['’]re| are) (a )?human|i['’]?m not a robot|(complete|solve) the (captcha|puzzle|challenge)|captcha (is )?required|type the characters (you see|shown))\b/i,
   // Instructions to complete a factor, not topic words such as "2FA".
   mfa: /\b((multi[ -]?factor|two[ -]?factor) authentication (is )?(required|needed)|enter (your )?(verification|security|authentication) code|(verification|security|authentication) code (is )?(required|needed)|2fa (challenge|required|verification)|one[ -]?time (password|passcode|code))\b/i,
   // Challenge language or provider markers, never a vendor name alone.

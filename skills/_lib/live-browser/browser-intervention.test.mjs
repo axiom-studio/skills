@@ -19,6 +19,16 @@ test('detects visible human-only gates without reading input values', async () =
   ]) assert.equal(await detectBrowserIntervention(pageWith(state)), reason);
 });
 
+test('an invisible captcha badge is not a challenge', async () => {
+  const selectors = [];
+  const page = { getByRole: () => ({ first() { return this; }, async isVisible() { return false; } }),
+    locator: selector => { selectors.push(selector); return { first() { return this; }, async isVisible() { return false; } }; } };
+  await detectBrowserIntervention(page);
+  const frames = selectors.find(selector => selector.includes('reCAPTCHA'));
+  assert.match(frames, /iframe\[title\*="reCAPTCHA" i\]:not\(\[src\*="size=invisible"\]\)/);
+  assert.match(frames, /iframe\[title\*="hCaptcha" i\]:not\(\[src\*="size=invisible"\]\)/);
+});
+
 test('a normal page, sign-in navigation or inaccessible browser is not a human blocker', async () => {
   assert.equal(await detectBrowserIntervention(pageWith()), undefined);
   assert.equal(await detectBrowserIntervention(pageWith({ signInLink: true })), undefined);
