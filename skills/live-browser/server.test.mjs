@@ -5,7 +5,8 @@ import { grpc, protoLoader } from '@axiom/live-browser';
 import { fileURLToPath } from 'node:url';
 import { schemas, validateInput } from './actions.mjs';
 import { CARD_SLOT, LOGIN_SLOTS } from './credentials.mjs';
-import { CONFIG_SCHEMA, gracefulShutdown, handlers, operatorConfig, serviceOptions, SKILL_ID, SKILL_VERSION } from './server.mjs';
+import { CONFIG_SCHEMA, gracefulShutdown, handlers, MAX_REQUEST_BYTES, operatorConfig, serviceOptions, SKILL_ID, SKILL_VERSION } from './server.mjs';
+import { MAX_UPLOAD_BYTES } from './service.mjs';
 
 const invoke = (handler, request) => new Promise((resolve, reject) => handler({ request },
   (error, result) => error ? reject(error) : resolve(result)));
@@ -66,7 +67,20 @@ test('Execute validates input, passes bindings privately and never echoes them',
   assert.deepEqual({ ...health, config: { ...health.config, schema: JSON.parse(health.config.schema) } },
     { healthy: true, skill_id: SKILL_ID, version: SKILL_VERSION, config: { schema: CONFIG_SCHEMA, has_config_check: false } });
   const types = await invoke(handlers(service).GetNodeTypes, {});
-  assert.equal(types.node_types.length, 16);
+  assert.equal(types.node_types.length, 18);
+});
+
+test('upload takes the file the host handed over, never a typed path, and a call has room for the largest file', () => {
+  const upload = { sessionId: 'b-1', target: 's1:e2', intent: 'Attach the CV' };
+  const file = { name: 'cv.docx', path: 'drafts/cv.docx', mediaType: 'application/octet-stream', sizeBytes: 3, content: 'YWJj' };
+  assert.equal(validateInput('live-browser-upload', { ...upload, file }).file, file);
+  assert.throws(() => validateInput('live-browser-upload', { ...upload, file: 'drafts/cv.docx' }), /file has the wrong type/);
+  assert.throws(() => validateInput('live-browser-upload', { ...upload, file: null }), /file has the wrong type/);
+  assert.throws(() => validateInput('live-browser-upload', upload), /file is required/);
+  const block = manifest.slice(manifest.indexOf('    live-browser-upload:\n')).split(/\n    live-browser-/)[0];
+  assert.match(block, /^ {10}file: \{type: file, /m, 'the model passes a chat file path; the host resolves it');
+  assert.match(manifest, /^      - live-browser-upload$/m);
+  assert.ok(MAX_REQUEST_BYTES >= Buffer.from(new Uint8Array(MAX_UPLOAD_BYTES)).toString('base64').length + 4096);
 });
 
 test('payment inputs are validated before the approval is asked', () => {

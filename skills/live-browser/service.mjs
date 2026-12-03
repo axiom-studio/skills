@@ -3,8 +3,11 @@ import {
   CortexConversation, PersistentBrowserProfile, PROFILE_WAIT_MS, createAudioRoute, createBrowserDesktop, detectBrowserIntervention,
   hostInvocation, launchCamoufox, openBrowserRFB, openBrowserVideo,
 } from '@axiom/live-browser';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { loginSite, matchingLogins, paymentCard, topOrigin, websiteLogins } from './credentials.mjs';
-import { LivePage, notActionable } from './page.mjs';
+import { exposed, LivePage, notActionable } from './page.mjs';
 import { checkoutPage, finalPayElement, orderSummary, PAY_BUTTON, SignIn } from './sign-in.mjs';
 
 const HUMAN_ONLY = { kind: 'manual_confirmation' };
@@ -57,6 +60,32 @@ function requiredID(value, name) {
   return value;
 }
 
+// The largest chat file the host hands a Skill (openseal fileinput).
+export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+
+// A file name the page may see: the base name, without control characters,
+// at most 255 bytes.
+function uploadName(value) {
+  const base = String(value ?? '').split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f]+/g, '').trim();
+  let name = base === '.' || base === '..' ? '' : base;
+  while (Buffer.byteLength(name) > 255) name = name.slice(0, -1);
+  return name || 'file';
+}
+
+// The bytes of a chat file the browser pool handed over in place of the path
+// the model passed. Only the host can supply content: the model's input for
+// a file is a path, which the kernel replaces before the call.
+function uploadContent(file) {
+  if (!file || typeof file !== 'object' || typeof file.content !== 'string') {
+    throw exposed('The file was not handed to the browser; pass the path of a file in this chat');
+  }
+  const size = Number(file.sizeBytes);
+  if (!Number.isSafeInteger(size) || size < 0 || size > MAX_UPLOAD_BYTES) throw exposed('Files of up to 100 MB can be attached');
+  const bytes = Buffer.from(file.content, 'base64');
+  if (bytes.length !== size) throw exposed('The file did not arrive whole; try again');
+  return { name: uploadName(file.name), bytes };
+}
+
 const PAYMENT_CODE_MS = 15 * MINUTE;
 const BODY_TEXT = 'document.body ? document.body.innerText.slice(0, 200000) : ""';
 const minutes = ms => Math.min(480, Math.max(1, Math.ceil(ms / MINUTE)));
@@ -83,7 +112,7 @@ export class LiveBrowserService {
   constructor({ api, authorize, authorizeProfile, tenantID, slotProxy, deps = {}, profile = new PersistentBrowserProfile(), humanWaitMs = 120000,
     idleMs = 30 * MINUTE, maxLifetimeMs = 8 * 60 * MINUTE, replyWaitMs = 60 * MINUTE, extendMarginMs = 2 * MINUTE,
     leaseMs = 300000, profileWaitMs = PROFILE_WAIT_MS, closeTimeoutMs = 30000, fetchAPI = fetch, now = Date.now,
-    paymentWatchMs = 45000, paymentPollMs = 1000,
+    paymentWatchMs = 45000, paymentPollMs = 1000, uploadRoot = tmpdir(),
     speechBaseURL = 'http://axiomcloud.axiomcd.svc.cluster.local/rest/v1/llm-gateway/v1/' } = {}) {
     if (!api || typeof authorize !== 'function') throw new Error('Live browser host API is required');
     this.#api = api;
@@ -91,7 +120,7 @@ export class LiveBrowserService {
     this.#authorizeProfile = authorizeProfile;
     this.#profile = profile;
     this.#options = { tenantID: tenantID === undefined || tenantID === '' ? undefined : String(tenantID), slotProxy: slotProxy || undefined, humanWaitMs, idleMs, maxLifetimeMs, replyWaitMs, extendMarginMs, leaseMs, profileWaitMs, closeTimeoutMs, fetchAPI, now, speechBaseURL,
-      paymentWatchMs, paymentPollMs };
+      paymentWatchMs, paymentPollMs, uploadRoot };
     this.#deps = { launch: launchCamoufox, createDesktop: createBrowserDesktop, createAudioRoute,
       createAudio: options => new BrowserAudio(options), openVideo: openBrowserVideo, openRFB: openBrowserRFB, desktopInput: options => new BrowserDesktopInput(options), detectIntervention: detectBrowserIntervention,
       ...deps };
@@ -424,6 +453,12 @@ export class LiveBrowserService {
       case 'live-browser-fill':
         return this.#act(session, input.intent, async live => ({ ...(await live.fill(input)), done: true }),
           { tab: this.#refTab(session, input), front: true });
+      case 'live-browser-upload':
+        return this.#act(session, input.intent, async live => {
+          const file = await this.#uploadFile(session, input.file);
+          await live.upload(input, [file.path]);
+          return { done: true, uploaded: { name: file.name, sizeBytes: file.sizeBytes }, checkChallenges: true };
+        }, { tab: this.#refTab(session, input), front: true });
       case 'live-browser-select':
         return this.#act(session, input.intent, async live => ({ ...(await live.select(input)), done: true, checkChallenges: true }),
           { tab: this.#refTab(session, input), front: true });
@@ -465,6 +500,19 @@ export class LiveBrowserService {
         return { sessionId: session.id, ...(await this.#audio(session).speak(input.text, { speechModel: input.speechModel, voice: input.voice })) };
       default: throw new Error('Unknown live browser action');
     }
+  }
+
+  // Writes a handed-over file to this browser's upload folder. The page may
+  // read it any time until it is submitted, so files stay until the browser
+  // closes; each upload gets its own folder so names never collide.
+  async #uploadFile(session, file) {
+    const { name, bytes } = uploadContent(file);
+    session.uploads ??= { root: await mkdtemp(join(this.#options.uploadRoot, 'live-browser-upload-')), count: 0 };
+    const folder = join(session.uploads.root, String(++session.uploads.count));
+    await mkdir(folder, { mode: 0o700 });
+    const path = join(folder, name);
+    await writeFile(path, bytes, { mode: 0o600 });
+    return { path, name, sizeBytes: bytes.length };
   }
 
   // Lifetime: an idle window that slides with every action. While the
@@ -897,6 +945,7 @@ export class LiveBrowserService {
     session.controller.abort();
     session.desktop?.close();
     await session.route?.close().catch(() => {});
+    if (session.uploads) await rm(session.uploads.root, { recursive: true, force: true }).catch(() => {});
     this.#sessions.delete(session.id);
     void exited.finally(() => session.release?.());
     await this.#api.revoke({ sessionId: session.id, grant: session.grant, tenantId: session.tenantID }).catch(() => {});

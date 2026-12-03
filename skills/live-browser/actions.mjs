@@ -24,6 +24,9 @@ export const schemas = Object.freeze({
     oneOf: [{ required: ['target'] }, { required: ['generation', 'x', 'y'] }],
   },
   'live-browser-fill': object({ sessionId, target, value: { type: 'string', maxLength: 20000 }, intent }, ['sessionId', 'target', 'value', 'intent']),
+  // file is a chat file the host hands over (skill.yaml: type: file); the
+  // model passes its path and the browser pool puts its bytes in its place.
+  'live-browser-upload': object({ sessionId, target, file: { type: 'object' }, intent }, ['sessionId', 'target', 'file', 'intent']),
   'live-browser-select': object({ sessionId, target, value: { type: 'string', minLength: 1, maxLength: 1000 }, intent }, ['sessionId', 'target', 'value', 'intent']),
   'live-browser-scroll': object({ sessionId, tab, dx: { type: 'number', minimum: -10000, maximum: 10000, default: 0 },
     dy: { type: 'number', minimum: -10000, maximum: 10000, default: 0 } }, ['sessionId']),
@@ -61,7 +64,8 @@ export function validateInput(action, input) {
   for (const [key, value] of Object.entries(input)) {
     const rule = schema.properties[key];
     const kind = rule.type === 'integer' ? Number.isInteger(value) : rule.type === 'number' ? Number.isFinite(value)
-      : rule.type === 'array' ? Array.isArray(value) : typeof value === rule.type;
+      : rule.type === 'array' ? Array.isArray(value) : rule.type === 'object' ? value !== null && typeof value === 'object' && !Array.isArray(value)
+        : typeof value === rule.type;
     if (!kind) throw new Error(`${key} has the wrong type`);
     if (typeof value === 'string' && ((rule.maxLength && value.length > rule.maxLength) || (rule.minLength && value.length < rule.minLength) ||
       (rule.pattern && !new RegExp(rule.pattern).test(value)) || (rule.enum && !rule.enum.includes(value)))) throw new Error(`${key} is invalid`);

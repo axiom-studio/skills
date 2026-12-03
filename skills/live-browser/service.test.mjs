@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,7 +42,8 @@ function fakePage() {
   };
   page.box = null;
   page.locator = selector => ({ first() { return this; }, scrollIntoViewIfNeeded: async () => {}, boundingBox: async () => page.box,
-    evaluate: async () => { if (page.fault) throw page.fault; return false; },
+    evaluate: async () => { if (page.fault) throw page.fault; return page.fileField ?? false; },
+    setInputFiles: async files => { page.uploaded = files; },
     click: async () => {
       if (selector.includes('data-live-otp')) { if (selector.includes('submit')) { page.onCode?.(); page.typed.push(['submit-code']); } return; }
       if (/data-live-(signin|card)/.test(selector)) { if (selector.includes('submit')) page.typed.push(['submit']); return; }
@@ -365,6 +366,49 @@ test('an element the agent cannot use returns not_actionable; the run can recove
   const fresh = await h.run('live-browser-snapshot', { sessionId: 'b-1' });
   await assert.rejects(h.run('live-browser-fill', { sessionId: 'b-1', target: fresh.elements[0].ref, value: 'x', intent: 'Type' }), /The browser action failed/);
   await h.service.closeAll();
+});
+
+test('upload writes the handed-over file under its own name and sets it on the file field until the browser closes', async () => {
+  const uploadRoot = mkdtempSync(join(tmpdir(), 'live-browser-uploads-'));
+  roots.push(uploadRoot);
+  const h = harness({ lifetime: { uploadRoot } });
+  await h.run('live-browser-start', { url: 'https://jobs.example.com/apply' });
+  const page = h.pages[0];
+  page.snapshot = { url: 'https://jobs.example.com/apply', title: 'Apply', text: 'Resume', elements: [
+    { ref: 1, role: 'textbox', name: 'Resume', context: 'form', href: '', inViewport: true, bounds: {}, state: { type: 'file' } }] };
+  const target = (await h.run('live-browser-snapshot', { sessionId: 'b-1' })).elements[0].ref;
+  // Typing a path into a file field is refused before anything is clicked.
+  const typed = await h.run('live-browser-fill', { sessionId: 'b-1', target, value: 'drafts/cv.docx', intent: 'Type the CV path' });
+  assert.deepEqual([typed.status, typed.reason], ['not_actionable', 'This is a file field']);
+  assert.match(typed.hint, /live-browser-upload/);
+  const text = 'Kev K, SRE\n';
+  const file = { name: '../drafts/cv-sre.docx', path: 'drafts/cv-sre.docx', mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    sizeBytes: Buffer.byteLength(text), content: Buffer.from(text).toString('base64') };
+  page.fileField = true;
+  const fresh = (await h.run('live-browser-snapshot', { sessionId: 'b-1' })).elements[0].ref;
+  const uploaded = await h.run('live-browser-upload', { sessionId: 'b-1', target: fresh, file, intent: 'Attach the CV' });
+  assert.equal(uploaded.status, 'automating');
+  assert.deepEqual(uploaded.uploaded, { name: 'cv-sre.docx', sizeBytes: file.sizeBytes });
+  assert.equal(page.uploaded.length, 1);
+  const [path] = page.uploaded;
+  assert.ok(path.startsWith(uploadRoot) && path.endsWith('/cv-sre.docx'), 'the page sees the file name, never a path from the input');
+  assert.equal(await readFile(path, 'utf8'), text);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  // A second upload of the same name gets its own folder.
+  const again = (await h.run('live-browser-snapshot', { sessionId: 'b-1' })).elements[0].ref;
+  await h.run('live-browser-upload', { sessionId: 'b-1', target: again, file, intent: 'Attach the CV again' });
+  assert.notEqual(page.uploaded[0], path);
+  assert.ok(existsSync(path), 'earlier files stay until the browser closes');
+  // Only the host's handed-over content is taken.
+  const next = async () => (await h.run('live-browser-snapshot', { sessionId: 'b-1' })).elements[0].ref;
+  await assert.rejects(h.run('live-browser-upload', { sessionId: 'b-1', target: await next(), file: { ...file, content: undefined }, intent: 'Attach' }),
+    /The file was not handed to the browser/);
+  await assert.rejects(h.run('live-browser-upload', { sessionId: 'b-1', target: await next(), file: { ...file, sizeBytes: 99 }, intent: 'Attach' }),
+    /did not arrive whole/);
+  await assert.rejects(h.run('live-browser-upload', { sessionId: 'b-1', target: await next(), file: { ...file, sizeBytes: 101 * 1024 * 1024 }, intent: 'Attach' }),
+    /up to 100 MB/);
+  await h.run('live-browser-close', { sessionId: 'b-1' });
+  assert.equal(existsSync(path), false, 'closing the browser removes its uploads');
 });
 
 test('sessions of other conversations queue for the one browser profile', async () => {
