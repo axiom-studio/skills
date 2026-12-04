@@ -16,10 +16,10 @@ in their `.npmrc`, and their Dockerfile copies it to the same relative path
 | `browser-handoff.mjs` | Status, claim (also while automating), input, resume, cancel, lease video and lease-free `watch`. |
 | `browser-intervention.mjs` | Handoff reasons and summaries; DOM detection of codes and challenges. |
 | `browser-authorizer.mjs` | Verifies each human command with Cortex (`sessions/{id}/authorize`); session-less profile commands with `profile/authorize`. |
-| `browser-session.mjs` | Cortex browser-session client: register/extend/revoke, handoff notice, audio catalog and speech grants. |
+| `browser-session.mjs` | Cortex browser-session client: register/extend/revoke, handoff notice, and the voice profile with its realtime session parameters and audio grants (`audioGrants`). |
 | `browser-profile.mjs` | The owner's Camoufox profile in the runtime's slot (`/tmp/profile`, restored and saved by the browser pool): exclusive FIFO lease (one browser per profile), visited top-level sites (eTLD+1) for the saved sign-ins list, status and forget. |
 | `browser-grpc.mjs`, `browser-video-rpc.mjs`, `browser-control.proto` | `axiom.browser.v1.BrowserControlService`. |
-| `browser-audio.mjs` and `audio`, `speech-gateway`, `transcript-queue`, `attention`, `reply-inbox`, `bridge`, `speech-playback`, `voice-latency`, `voice-failure` | Listen (page audio → gateway transcription → transcript and addressed utterances) and speak (gateway speech → virtual microphone), with session-bound grants from Cortex. |
+| `browser-audio.mjs` and `audio`, `speech-gateway`, `transcript-queue`, `attention`, `reply-inbox`, `bridge`, `speech-playback`, `voice-latency`, `voice-failure` | Listen (page audio at 16 kHz → the gateway's realtime transcription socket → committed lines in the transcript and addressed utterances) and speak (the gateway's realtime speech socket → PCM at its own rate → virtual microphone), as the HelloSeal voice call does, with the call's voice profile and session-bound grants from Cortex. |
 
 Never log page content, typed input, cookies, storage values, tokens, keys or
 audio. Errors crossing a module boundary are fixed strings.

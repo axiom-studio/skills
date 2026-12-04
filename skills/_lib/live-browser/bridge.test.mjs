@@ -1,37 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CortexConversation, pcmWav, speechChunks, UtteranceDetector } from './bridge.mjs';
-
-test('WAV framing preserves 16-bit mono audio', () => {
-  const pcm = Buffer.from([1, 2, 3, 4]);
-  const wav = pcmWav(pcm);
-  assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
-  assert.equal(wav.readUInt32LE(24), 16000);
-  assert.equal(wav.readUInt16LE(22), 1);
-  assert.deepEqual(wav.subarray(44), pcm);
-});
-
-test('utterance detector emits speech after silence and drops brief noise', () => {
-  const utterances = [];
-  const detector = new UtteranceDetector(value => utterances.push(value), { silenceMs: 40, minMs: 80 });
-  const speech = Buffer.alloc(640);
-  for (let i = 0; i < speech.length; i += 2) speech.writeInt16LE(3000, i);
-  const silence = Buffer.alloc(640);
-  detector.feed(Buffer.concat([speech, silence, silence]));
-  assert.equal(utterances.length, 0);
-  detector.feed(Buffer.concat([speech, speech, speech, silence, silence]));
-  assert.equal(utterances.length, 1);
-  assert.equal(utterances[0].length, 5 * 640);
-});
-
-test('long Agent replies become bounded speech requests without losing words', () => {
-  const words = Array.from({ length: 80 }, (_, index) => `word${index}`);
-  const chunks = speechChunks(words.join(' '), 80);
-  assert.ok(chunks.length > 1);
-  assert.ok(chunks.every(chunk => chunk.length <= 80));
-  assert.equal(chunks.join(' '), words.join(' '));
-  assert.deepEqual(speechChunks(''), []);
-});
+import { CortexConversation } from './bridge.mjs';
 
 test('spoken turn stays in the selected Seal Chat and uses the authenticated bot identity', async () => {
   const requests = [];

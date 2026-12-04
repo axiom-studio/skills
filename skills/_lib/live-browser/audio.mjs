@@ -2,6 +2,9 @@ import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 
+// Page audio is captured at this rate and sent to the transcription socket as
+// pcm_16000. Speech is played at the rate the speech socket returns (see
+// openAudio), and PulseAudio resamples it into the microphone sink.
 export const SAMPLE_RATE = 16000;
 const NAME = /^[a-z][a-z0-9_]{0,62}$/;
 
@@ -15,7 +18,10 @@ export function audioCommands({ captureSink = 'axiom_page_capture', microphoneSi
   }
   return {
     capture: ['parec', ['--device', `${captureSink}.monitor`, '--latency-msec=20', '--format=s16le', `--rate=${SAMPLE_RATE}`, '--channels=1', '--raw']],
-    playback: ['pacat', ['--device', microphoneSink, '--latency-msec=20', '--format=s16le', `--rate=${SAMPLE_RATE}`, '--channels=1', '--raw']],
+    playback: rate => {
+      if (!Number.isInteger(rate) || rate < 8000 || rate > 48000) throw new Error('invalid playback sample rate');
+      return ['pacat', ['--device', microphoneSink, '--latency-msec=20', '--format=s16le', `--rate=${rate}`, '--channels=1', '--raw']];
+    },
     browserEnv: { PULSE_SINK: captureSink, PULSE_SOURCE: microphoneSource },
   };
 }
@@ -48,27 +54,43 @@ export async function createAudioRoute(id, { run = promisify(execFile) } = {}) {
   return { ...names, sink: names.captureSink, source: names.microphoneSource, commands, close };
 }
 
+// The playback process is started for the sample rate of the PCM it is given
+// and replaced when that rate changes, so speech is never resampled here.
 export function openAudio(commands = audioCommands(), spawnProcess = spawn) {
   const capture = spawnProcess(...commands.capture, { stdio: ['ignore', 'pipe', 'ignore'] });
-  const playback = spawnProcess(...commands.playback, { stdio: ['pipe', 'ignore', 'ignore'] });
-  let closed = false;
+  let playback, playbackRate, closed = false;
+  const stopPlayback = () => {
+    const child = playback;
+    if (!child) return;
+    playback = undefined;
+    child.stdin.end();
+    child.kill('SIGTERM');
+  };
   const close = () => {
     if (closed) return;
     closed = true;
     capture.kill('SIGTERM');
-    playback.stdin.end();
-    playback.kill('SIGTERM');
+    stopPlayback();
   };
   capture.once('error', close);
-  playback.once('error', close);
   capture.once('exit', close);
-  playback.once('exit', close);
-  playback.stdin.on('error', close);
+  const startPlayback = rate => {
+    const child = spawnProcess(...commands.playback(rate), { stdio: ['pipe', 'ignore', 'ignore'] });
+    // Only the current player ending unexpectedly closes the audio; a player
+    // replaced for another rate is stopped on purpose.
+    const ended = () => { if (playback === child) close(); };
+    child.once('error', ended);
+    child.once('exit', ended);
+    child.stdin.on('error', ended);
+    playback = child;
+    playbackRate = rate;
+  };
   return {
     input: capture.stdout,
-    async speak(pcm) {
+    async speak(pcm, rate) {
       if (closed) throw new Error('browser audio is closed');
       if (!Buffer.isBuffer(pcm) || pcm.length % 2 !== 0) throw new Error('speech must be 16-bit PCM');
+      if (!playback || playbackRate !== rate) { stopPlayback(); startPlayback(rate); }
       if (!playback.stdin.write(pcm)) await once(playback.stdin, 'drain');
     },
     close,

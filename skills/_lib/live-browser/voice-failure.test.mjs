@@ -39,3 +39,10 @@ test('provider idle, quota, and lifetime causes survive the complete diagnostic 
   assert.equal(unknown, 'realtime_transcription_provider');
   assert.doesNotMatch(voiceFailureMessage(unknown), /private-key/);
 });
+
+test('gateway refusals of the realtime socket have their own explanation', () => {
+  for (const [event, description] of [
+    ['insufficient_credits', /out of credits/], ['daily_limit_reached', /out of credits/],
+    ['too_many_sessions', /too many voice sessions/], ['provider_plan_restricted', /refused access/],
+  ]) assert.match(voiceFailureMessage(realtimeFailureStage(realtimeProviderFailureStage(event))), description);
+});

@@ -1,8 +1,9 @@
-// Keep transcription independent of slow agent replies. Audio stays in bounded
-// process memory only; a failure stops capture rather than silently losing words.
+// Posts committed transcript lines in order, independent of slow agent
+// replies. Pending text stays in bounded process memory only; a failure stops
+// listening rather than silently losing words.
 export class TranscriptQueue {
-  constructor({ transcribe, postUtterance, reply, onError, signal, maxPendingBytes = 4 * 1024 * 1024 }) {
-    Object.assign(this, { transcribe, postUtterance, reply, onError, signal, maxPendingBytes });
+  constructor({ postUtterance, reply, onError, signal, maxPendingBytes = 256 * 1024 }) {
+    Object.assign(this, { postUtterance, reply, onError, signal, maxPendingBytes });
     this.pendingBytes = 0;
     this.tail = Promise.resolve();
     this.failed = false;
@@ -14,39 +15,27 @@ export class TranscriptQueue {
     void Promise.resolve().then(() => this.onError(stage)).catch(() => {});
   }
 
-  enqueue(pcm) {
-    this.enqueueItem(pcm, false);
-  }
-
-  enqueueText(text) {
-    if (typeof text !== 'string' || text.length > 16000) { this.fail('invalid_transcript'); return; }
-    if (text.trim()) this.enqueueItem(Buffer.from(text.trim()), true);
-  }
-
-  enqueueItem(pcm, committed) {
+  enqueue(text) {
     if (this.failed || this.signal.aborted) return;
-    if (!Buffer.isBuffer(pcm) || this.pendingBytes + pcm.length > this.maxPendingBytes) {
-      this.fail('capture_backlog');
-      return;
-    }
-    this.pendingBytes += pcm.length;
+    if (typeof text !== 'string' || text.length > 16000) { this.fail('invalid_transcript'); return; }
+    const line = text.trim();
+    if (!line) return;
+    const bytes = Buffer.byteLength(line);
+    if (this.pendingBytes + bytes > this.maxPendingBytes) { this.fail('capture_backlog'); return; }
+    this.pendingBytes += bytes;
     const queuedAt = performance.now();
     this.tail = this.tail.then(async () => {
-      let stage = 'transcription';
       try {
         if (this.failed || this.signal.aborted) return;
-        console.info(JSON.stringify({ event: 'browser_voice_stage', stage: committed ? 'transcript_queue' : 'transcription_queue', durationMs: Math.round(performance.now() - queuedAt) }));
-        const text = committed ? pcm.toString() : await this.transcribe(pcm);
-        if (!text || this.signal.aborted) return;
-        stage = 'transcript_post';
-        const utterance = await this.postUtterance(text);
+        console.info(JSON.stringify({ event: 'browser_voice_stage', stage: 'transcript_queue', durationMs: Math.round(performance.now() - queuedAt) }));
+        const utterance = await this.postUtterance(line);
         // Registration is immediate; ReplyInbox owns bounded response tracking
-        // and SpeechPlayback owns the bounded audio lane. Passive events return null.
+        // and SpeechPlayback owns the bounded audio lane. Passive lines return null.
         if (utterance && !this.signal.aborted) {
           void Promise.resolve(this.reply(utterance)).catch(() => this.fail('reply_or_playback'));
         }
-      } catch { this.fail(stage); }
-      finally { this.pendingBytes -= pcm.length; }
+      } catch { this.fail('transcript_post'); }
+      finally { this.pendingBytes -= bytes; }
     });
   }
 

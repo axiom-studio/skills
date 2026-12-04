@@ -729,9 +729,6 @@ definition:
           displayName: {type: string, minLength: 1, maxLength: 100, description: Your visible name in the page; also a wake phrase.}
           wakePhrases: {type: array, maxItems: 8, items: {type: string, minLength: 1, maxLength: 100}}
           speakReplies: {type: boolean, default: true}
-          transcriptionModel: {type: string, minLength: 1, maxLength: 200, description: Optional; defaults to the first transcription model available to this agent.}
-          speechModel: {type: string, minLength: 1, maxLength: 200, description: Optional; defaults to the first speech model with a voice.}
-          voice: {type: string, minLength: 1, maxLength: 100}
         required: [sessionId, state]
       permissions: [browser:session, audio:capture, audio:playback]
       idempotency: supported
@@ -749,8 +746,6 @@ definition:
         properties:
           sessionId: *session_id
           text: {type: string, minLength: 1, maxLength: 3000}
-          speechModel: {type: string, minLength: 1, maxLength: 200}
-          voice: {type: string, minLength: 1, maxLength: 100}
         required: [sessionId, text]
       outputSchema:
         type: object

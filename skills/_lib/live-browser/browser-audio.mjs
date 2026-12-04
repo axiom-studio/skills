@@ -1,12 +1,11 @@
 import { openAudio, SAMPLE_RATE } from './audio.mjs';
 import { isAddressed } from './attention.mjs';
-import { decodeSpeech, UtteranceDetector } from './bridge.mjs';
 import { ReplyInbox } from './reply-inbox.mjs';
-import { availableSpeechModels, SpeechClient } from './speech-gateway.mjs';
+import { RealtimeTranscription, speakRealtime } from './speech-gateway.mjs';
 import { SpeechPlayback } from './speech-playback.mjs';
 import { TranscriptQueue } from './transcript-queue.mjs';
 import { voiceFailureMessage } from './voice-failure.mjs';
-import { playSpeechChunks, timedVoiceStage } from './voice-latency.mjs';
+import { timedVoiceStage } from './voice-latency.mjs';
 
 const LABEL = /^[^\u0000-\u001f\u007f]{1,100}$/;
 
@@ -17,45 +16,44 @@ function label(value, fallback) {
 }
 
 // Site-agnostic listen/speak capabilities for one live browser, through the
-// Axiom managed speech gateway with short-lived grants issued by Cortex for
-// this browser session.
+// Axiom LLM gateway's realtime sockets with the HelloSeal call's voice
+// profile and short-lived grants Cortex issues for this browser session.
 //
-// Listen: page audio (PulseAudio sink monitor) -> utterance detection ->
-// gateway transcription -> transcript lines in the Seal Chat; lines that
-// address the agent become chat utterances, and its replies are spoken back.
-// Speak: gateway speech -> decoded PCM -> the page's virtual microphone.
+// Listen: page audio (PulseAudio sink monitor) -> realtime transcription ->
+// committed lines in the Seal Chat transcript; lines that address the agent
+// become chat utterances, and its replies are spoken back.
+// Speak: realtime speech -> PCM -> the page's virtual microphone.
 //
-// No audio, transcript text, token or provider body is logged; metrics carry
+// No audio, transcript text, token or provider frame is logged; metrics carry
 // only fixed stage names and durations.
 export class BrowserAudio {
-  #route; #conversation; #agentID; #agentLabel; #grants; #speechBaseURL; #fetchAPI; #openAudio; #decode;
-  #audio; #client; #selection; #renewTimer; #controller = new AbortController();
-  #listen; #playback; #speaking = false; #selecting;
+  #route; #conversation; #agentID; #agentLabel; #requestGrants; #speechBaseURL; #openAudio; #WebSocket;
+  #audio; #grants; #granting; #renewTimer; #controller = new AbortController();
+  #listen; #playback; #speaking = false;
 
-  // grants: { catalog(): {token}, audio({transcriptionModel, speechModel}): {transcriptionToken, speechToken, expiresAt} }
-  constructor({ route, conversation, agentID, agentLabel = 'Agent', grants, speechBaseURL, fetchAPI = fetch,
-    openAudioStream = openAudio, decode = decodeSpeech }) {
-    if (!route?.commands || !conversation || !agentID || !grants?.catalog || !grants?.audio || !speechBaseURL) {
+  // grants(): {profile, session, transcriptionToken, speechToken, expiresAt} (BrowserSessionAPI.audioGrants).
+  constructor({ route, conversation, agentID, agentLabel = 'Agent', grants, speechBaseURL,
+    openAudioStream = openAudio, WebSocketImpl = globalThis.WebSocket }) {
+    if (!route?.commands || !conversation || !agentID || typeof grants !== 'function' || !speechBaseURL) {
       throw new Error('Browser audio is unavailable');
     }
     this.#route = route;
     this.#conversation = conversation;
     this.#agentID = String(agentID);
     this.#agentLabel = label(agentLabel, 'Agent');
-    this.#grants = grants;
+    this.#requestGrants = grants;
     this.#speechBaseURL = speechBaseURL;
-    this.#fetchAPI = fetchAPI;
     this.#openAudio = openAudioStream;
-    this.#decode = decode;
+    this.#WebSocket = WebSocketImpl;
     this.#playback = new SpeechPlayback(text => this.#play(text), this.#controller.signal);
   }
 
   get listening() { return Boolean(this.#listen); }
 
   get state() {
+    const profile = this.#grants?.profile;
     return { listening: this.listening, ...(this.#listen ? { speakerLabel: this.#listen.speakerLabel } : {}),
-      ...(this.#selection ? { transcriptionModel: this.#selection.transcriptionModel, speechModel: this.#selection.speechModel,
-        voice: this.#selection.voice } : {}) };
+      ...(profile ? { transcriptionModel: profile.transcriptionModel, speechModel: profile.speechModel, voice: profile.voice } : {}) };
   }
 
   setAgentLabel(value) { this.#agentLabel = label(value, this.#agentLabel); }
@@ -65,76 +63,67 @@ export class BrowserAudio {
     if (!this.#audio) {
       this.#audio = this.#openAudio(this.#route.commands);
       this.#audio.input.on('data', chunk => {
-        // Never transcribe the agent's own voice back into the chat.
-        if (!this.#speaking) this.#listen?.detector.feed(chunk);
+        // While the agent speaks the session hears silence, as the call mutes
+        // its microphone, so the agent's own voice is never transcribed.
+        this.#listen?.transcription.write(this.#speaking ? Buffer.alloc(chunk.length) : chunk);
       });
       this.#audio.input.once('end', () => this.#fail('capture_closed'));
     }
     return this.#audio;
   }
 
-  // Chooses models from the tenant's gateway catalog unless given, then
-  // obtains session-bound transcription and speech grants.
-  async #select({ transcriptionModel, speechModel, voice } = {}) {
-    const current = this.#selection;
-    if (current && (!transcriptionModel || transcriptionModel === current.transcriptionModel) &&
-      (!speechModel || speechModel === current.speechModel) && (!voice || voice === current.voice)) return current;
-    this.#selecting ??= (async () => {
-      const { token } = await this.#grants.catalog();
-      const catalog = await availableSpeechModels({ baseURL: this.#speechBaseURL, token, fetchAPI: this.#fetchAPI });
-      const transcription = transcriptionModel ?? current?.transcriptionModel ?? catalog.transcriptionModels[0]?.id;
-      const speech = speechModel ? catalog.speechModels.find(model => model.id === speechModel)
-        : catalog.speechModels.find(model => model.id === current?.speechModel) ?? catalog.speechModels.find(model => model.voices.length);
-      const chosenVoice = voice ?? (speech?.voices.includes(current?.voice) ? current.voice : speech?.voices[0]);
-      if (!transcription || !catalog.transcriptionModels.some(model => model.id === transcription) ||
-        !speech || !chosenVoice || !speech.voices.includes(chosenVoice)) {
-        throw new Error('The selected speech or transcription model or voice is unavailable for this agent');
-      }
-      const selection = { transcriptionModel: transcription, speechModel: speech.id, voice: chosenVoice };
-      const tokens = await this.#grants.audio({ transcriptionModel: selection.transcriptionModel, speechModel: selection.speechModel });
-      this.#client = new SpeechClient({ baseURL: this.#speechBaseURL, ...tokens, ...selection, fetchAPI: this.#fetchAPI });
-      this.#scheduleRenewal(selection, tokens.expiresAt);
-      return selection;
-    })().finally(() => { this.#selecting = undefined; });
-    this.#selection = await this.#selecting;
-    return this.#selection;
+  // The voice profile and grants for its models, requested once and renewed
+  // while the browser lives.
+  async #ready() {
+    if (this.#controller.signal.aborted) throw new Error('Browser audio is closed');
+    if (this.#grants) return this.#grants;
+    this.#granting ??= this.#requestGrants().then(grants => {
+      this.#grants = grants;
+      this.#scheduleRenewal(grants.expiresAt);
+      return grants;
+    }).finally(() => { this.#granting = undefined; });
+    return this.#granting;
   }
 
-  // Grants are short-lived; Cortex reissues them while the session is live.
-  #scheduleRenewal(selection, expiresAt) {
+  // Grants are short-lived. A renewed grant is used by the next socket; an
+  // open socket keeps running to its own limits.
+  #scheduleRenewal(expiresAt) {
     clearTimeout(this.#renewTimer);
     const delay = Math.max(1000, Date.parse(expiresAt) - Date.now() - 60000);
     this.#renewTimer = setTimeout(async () => {
       try {
-        const tokens = await this.#grants.audio({ transcriptionModel: selection.transcriptionModel, speechModel: selection.speechModel });
-        if (this.#selection !== selection) return;
-        this.#client.setTokens(tokens);
-        this.#scheduleRenewal(selection, tokens.expiresAt);
-      } catch { this.#fail('grant_renewal'); }
+        const grants = await this.#requestGrants();
+        if (this.#controller.signal.aborted) return;
+        this.#grants = grants;
+        this.#scheduleRenewal(grants.expiresAt);
+      } catch {
+        // The next speak or listen asks for grants again.
+        this.#grants = undefined;
+        this.#fail('grant_renewal');
+      }
     }, delay);
     this.#renewTimer.unref?.();
   }
 
   async #play(text) {
     const audio = this.#open();
-    const client = this.#client;
-    if (!client) throw new Error('Speech is unavailable');
+    const grants = await this.#ready();
     try {
-      await playSpeechChunks(text, {
-        synthesize: (chunk, signal) => client.synthesize(chunk, signal), decode: bytes => this.#decode(bytes),
-        speak: pcm => audio.speak(pcm), signal: this.#controller.signal, sampleRate: SAMPLE_RATE,
-        onPlaybackStart: () => { this.#speaking = true; this.#listen?.detector.reset(); },
-      });
-    } finally { this.#speaking = false; this.#listen?.detector.reset(); }
+      await timedVoiceStage('speech', () => speakRealtime(text, {
+        baseURL: this.#speechBaseURL, grants, signal: this.#controller.signal, WebSocketImpl: this.#WebSocket,
+        play: (pcm, sampleRate) => audio.speak(pcm, sampleRate),
+        onPlaybackStart: () => { this.#speaking = true; },
+      }));
+    } finally { this.#speaking = false; }
     await this.#conversation.appendTranscript(text, this.#agentLabel, this.#controller.signal).catch(() => {});
   }
 
-  async listen({ speakerLabel, wakePhrases = [], speakReplies = true, transcriptionModel, speechModel, voice } = {}) {
+  async listen({ speakerLabel, wakePhrases = [], speakReplies = true } = {}) {
     const speaker = label(speakerLabel, 'Unknown speaker');
     if (!Array.isArray(wakePhrases) || wakePhrases.length > 8 ||
       wakePhrases.some(value => typeof value !== 'string' || !LABEL.test(value.trim()))) throw new Error('Invalid wake phrases');
     if (typeof speakReplies !== 'boolean') throw new Error('speakReplies must be a boolean');
-    await this.#select({ transcriptionModel, speechModel, voice });
+    await this.#ready();
     const phrases = [this.#agentLabel, ...wakePhrases.map(value => value.trim())];
     if (this.#listen) {
       Object.assign(this.#listen, { speakerLabel: speaker, phrases, speakReplies });
@@ -150,7 +139,6 @@ export class BrowserAudio {
       deliver: reply => listen.speakReplies ? this.#playback.enqueue(reply) : undefined,
       onError: stage => fail(stage) });
     const transcripts = new TranscriptQueue({ signal,
-      transcribe: pcm => timedVoiceStage('transcription', () => this.#client.transcribe(pcm, signal)),
       postUtterance: async text => {
         await this.#conversation.appendTranscript(text, listen.speakerLabel, signal);
         if (!isAddressed(text, listen.phrases)) return null;
@@ -158,45 +146,64 @@ export class BrowserAudio {
       },
       reply: utterance => replies.register(utterance),
       onError: stage => fail(stage) });
-    listen.detector = new UtteranceDetector(pcm => transcripts.enqueue(pcm));
+    listen.transcripts = transcripts;
+    listen.transcription = new RealtimeTranscription({ baseURL: this.#speechBaseURL, grants: () => this.#grants,
+      sampleRate: SAMPLE_RATE, WebSocketImpl: this.#WebSocket,
+      onCommit: text => transcripts.enqueue(text), onError: stage => fail(stage) });
     this.#listen = listen;
     try { await this.#conversation.attach(signal); }
     catch {
-      this.stopListening();
+      this.#stop(listen);
       throw new Error('This browser session cannot post to its conversation');
+    }
+    try { await timedVoiceStage('transcription_start', () => listen.transcription.start()); }
+    catch (error) {
+      this.#stop(listen);
+      throw new Error(voiceFailureMessage(error.stage));
     }
     return this.state;
   }
 
+  // Stops listening now; the utterance in progress is still committed and
+  // posted before the session closes.
   stopListening() {
     const listen = this.#listen;
     this.#listen = undefined;
-    listen?.controller.abort();
+    if (listen) {
+      void listen.transcription.finish().then(() => listen.transcripts.drain()).finally(() => listen.controller.abort());
+    }
     return this.state;
   }
 
+  #stop(listen) {
+    if (this.#listen === listen) this.#listen = undefined;
+    listen.transcription.close();
+    listen.controller.abort();
+  }
+
   #fail(stage) {
-    if (!this.#listen) return;
-    this.stopListening();
+    const listen = this.#listen;
+    if (!listen) return;
+    this.#stop(listen);
     console.warn(JSON.stringify({ event: 'browser_voice_pipeline_failed', stage }));
     void this.#conversation.postStatus(voiceFailureMessage(stage), this.#controller.signal).catch(() => {});
   }
 
   // Explicit agent speech. Resolves only after playback into the microphone.
-  async speak(text, { speechModel, voice } = {}) {
+  async speak(text) {
     if (typeof text !== 'string' || !text.trim() || text.length > 3000) throw new Error('Speech requires 1-3000 characters');
-    await this.#select({ speechModel, voice });
+    await this.#ready();
     this.#open();
     await this.#playback.enqueue(text.trim(), Date.now() + 120000);
     return { delivery: 'played' };
   }
 
   close() {
-    this.stopListening();
+    if (this.#listen) this.#stop(this.#listen);
     clearTimeout(this.#renewTimer);
     this.#controller.abort();
     this.#audio?.close();
     this.#audio = undefined;
-    this.#client = undefined;
+    this.#grants = undefined;
   }
 }

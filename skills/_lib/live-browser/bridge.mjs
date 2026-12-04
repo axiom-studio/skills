@@ -1,12 +1,8 @@
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
 // Generic bridge between a live browser's audio and its Seal Chat. Transcript
 // lines and addressed utterances are posted through the browser session's
 // audio routes; nothing here knows about a particular website.
-
-const SAMPLE_RATE = 16000;
-const FRAME_BYTES = 640; // 20 ms, mono signed 16-bit PCM.
 
 function requireText(value, name) {
   if (!value || !String(value).trim()) throw new Error(`${name} is required`);
@@ -17,99 +13,6 @@ function endpoint(base, path) {
   const url = new URL(base);
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('HTTP endpoint is required');
   return new URL(path, url.href.endsWith('/') ? url.href : `${url.href}/`).toString();
-}
-
-export function pcmWav(pcm, sampleRate = SAMPLE_RATE) {
-  if (!Buffer.isBuffer(pcm) || pcm.length % 2 !== 0) throw new Error('16-bit PCM is required');
-  const wav = Buffer.alloc(44 + pcm.length);
-  wav.write('RIFF', 0);
-  wav.writeUInt32LE(36 + pcm.length, 4);
-  wav.write('WAVEfmt ', 8);
-  wav.writeUInt32LE(16, 16);
-  wav.writeUInt16LE(1, 20);
-  wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(sampleRate, 24);
-  wav.writeUInt32LE(sampleRate * 2, 28);
-  wav.writeUInt16LE(2, 32);
-  wav.writeUInt16LE(16, 34);
-  wav.write('data', 36);
-  wav.writeUInt32LE(pcm.length, 40);
-  pcm.copy(wav, 44);
-  return wav;
-}
-
-export class UtteranceDetector {
-  constructor(onUtterance, { threshold = 650, silenceMs = 500, minMs = 300, maxMs = 10000 } = {}) {
-    this.onUtterance = onUtterance;
-    this.threshold = threshold;
-    this.silenceFrames = Math.ceil(silenceMs / 20);
-    this.minFrames = Math.ceil(minMs / 20);
-    this.maxFrames = Math.ceil(maxMs / 20);
-    this.pending = Buffer.alloc(0);
-    this.frames = [];
-    this.silent = 0;
-  }
-
-  feed(chunk) {
-    this.pending = Buffer.concat([this.pending, chunk]);
-    while (this.pending.length >= FRAME_BYTES) {
-      const frame = this.pending.subarray(0, FRAME_BYTES);
-      this.pending = this.pending.subarray(FRAME_BYTES);
-      let energy = 0;
-      for (let i = 0; i < frame.length; i += 2) energy += Math.abs(frame.readInt16LE(i));
-      const active = energy / (frame.length / 2) >= this.threshold;
-      if (active || this.frames.length) {
-        this.frames.push(Buffer.from(frame));
-        this.silent = active ? 0 : this.silent + 1;
-      }
-      if (this.frames.length >= this.maxFrames || this.silent >= this.silenceFrames) {
-        const complete = this.frames.length >= this.minFrames;
-        const utterance = complete ? Buffer.concat(this.frames) : undefined;
-        this.frames = [];
-        this.silent = 0;
-        if (utterance) this.onUtterance(utterance);
-      }
-    }
-  }
-
-  reset() {
-    this.pending = Buffer.alloc(0);
-    this.frames = [];
-    this.silent = 0;
-  }
-}
-
-export function speechChunks(value, maximum = 3000) {
-  if (!Number.isInteger(maximum) || maximum < 32) throw new Error('speech chunk limit is invalid');
-  let remaining = String(value ?? '').replace(/\s+/g, ' ').trim();
-  const chunks = [];
-  while (remaining.length > maximum) {
-    const sentence = Math.max(remaining.lastIndexOf('. ', maximum), remaining.lastIndexOf('? ', maximum),
-      remaining.lastIndexOf('! ', maximum));
-    const word = remaining.lastIndexOf(' ', maximum);
-    const boundary = sentence >= maximum / 2 ? sentence + 1 : word >= maximum / 2 ? word : maximum;
-    chunks.push(remaining.slice(0, boundary).trim());
-    remaining = remaining.slice(boundary).trim();
-  }
-  if (remaining) chunks.push(remaining);
-  return chunks;
-}
-
-export async function decodeSpeech(audio, spawnProcess = spawn) {
-  const ffmpeg = spawnProcess('ffmpeg', [
-    '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-f', 's16le', '-ac', '1', '-ar', String(SAMPLE_RATE), 'pipe:1',
-  ], { stdio: ['pipe', 'pipe', 'pipe'] });
-  const chunks = [];
-  let errors = '';
-  ffmpeg.stdout.on('data', chunk => chunks.push(chunk));
-  ffmpeg.stderr.on('data', chunk => { errors += chunk.toString(); });
-  const finished = new Promise((resolve, reject) => {
-    ffmpeg.once('error', reject);
-    ffmpeg.once('close', code => code === 0 ? resolve() : reject(new Error(`speech decode failed: ${errors.slice(0, 200)}`)));
-  });
-  ffmpeg.stdin.end(audio);
-  await finished;
-  return Buffer.concat(chunks);
 }
 
 export class CortexConversation {
