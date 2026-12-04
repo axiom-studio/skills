@@ -9,10 +9,12 @@ export class TranscriptQueue {
     this.failed = false;
   }
 
-  fail(stage) {
+  // The error goes to onError with its stage so the owner can report why a
+  // post was refused; the queue itself never logs it.
+  fail(stage, error) {
     if (this.failed || this.signal.aborted) return;
     this.failed = true;
-    void Promise.resolve().then(() => this.onError(stage)).catch(() => {});
+    void Promise.resolve().then(() => this.onError(stage, error)).catch(() => {});
   }
 
   enqueue(text) {
@@ -32,9 +34,9 @@ export class TranscriptQueue {
         // Registration is immediate; ReplyInbox owns bounded response tracking
         // and SpeechPlayback owns the bounded audio lane. Passive lines return null.
         if (utterance && !this.signal.aborted) {
-          void Promise.resolve(this.reply(utterance)).catch(() => this.fail('reply_or_playback'));
+          void Promise.resolve(this.reply(utterance)).catch(error => this.fail('reply_or_playback', error));
         }
-      } catch { this.fail('transcript_post'); }
+      } catch (error) { this.fail('transcript_post', error); }
       finally { this.pendingBytes -= bytes; }
     });
   }

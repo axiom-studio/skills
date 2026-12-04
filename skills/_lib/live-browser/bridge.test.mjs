@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CortexConversation } from './bridge.mjs';
+import { CortexConversation, cortexRefusal } from './bridge.mjs';
 
 test('spoken turn stays in the selected Seal Chat and uses the authenticated bot identity', async () => {
   const requests = [];
@@ -159,4 +159,24 @@ test('reply cursor is isolated from concurrent transcript writes', async () => {
   assert.equal(await client.waitForReply('trigger', 2000, undefined, 6), 'Answer');
   assert.deepEqual(cursors, ['6', '6']);
   assert.equal(client.sequence, 100);
+});
+
+test('a refused utterance carries the HTTP status and Cortex reason, bounded and without the grant', async () => {
+  const reason = 'invalid conversation: only service events can record a user initiator';
+  const client = new CortexConversation({
+    baseURL: 'https://cortex.example/orchestrator/agent/browser/v1/sessions/browser-1/audio/', grant: 'secret-grant',
+    tenantID: '7', agentID: '42', conversationID: 'conv-1', sessionID: 'browser-1',
+    fetchAPI: async (url, options) => options.method === 'POST'
+      ? { ok: false, status: 400, json: async () => ({ code: 400, status: 'Bad Request', error: `${reason}\n${'x'.repeat(500)}` }) }
+      : { ok: true, json: async () => ({ result: { id: 'conv-1', scope: { kind: 'tenant', id: '7' }, owner: { type: 'agent', id: '42' }, status: 'active', lastSequence: 5, revision: 2 } }) },
+  });
+  const error = await client.postUtterance('Assistant\uff0ccan you hear me\uff1f').then(() => assert.fail('posted'), error => error);
+  assert.equal(error.status, 400);
+  assert.ok(error.message.startsWith(`Cortex refused POST messages: HTTP 400: ${reason} x`));
+  assert.ok(!error.message.includes('secret-grant') && !error.message.includes('\n'));
+  assert.equal(error.detail.length, 200);
+  assert.equal(cortexRefusal(error), `HTTP 400: ${error.detail}`);
+  assert.equal(cortexRefusal(new Error('private words')), '');
+  const silent = Object.assign(new Error('x'), { status: 502, detail: '' });
+  assert.equal(cortexRefusal(silent), 'HTTP 502');
 });

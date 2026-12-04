@@ -1,4 +1,5 @@
 import { openAudio, SAMPLE_RATE } from './audio.mjs';
+import { cortexRefusal } from './bridge.mjs';
 import { isAddressed } from './attention.mjs';
 import { ReplyInbox } from './reply-inbox.mjs';
 import { RealtimeTranscription, speakRealtime } from './speech-gateway.mjs';
@@ -25,7 +26,8 @@ function label(value, fallback) {
 // Speak: realtime speech -> PCM -> the page's virtual microphone.
 //
 // No audio, transcript text, token or provider frame is logged; metrics carry
-// only fixed stage names and durations.
+// only fixed stage names and durations. A failure caused by a Cortex refusal
+// also carries its HTTP status and Cortex's short reason.
 export class BrowserAudio {
   #route; #conversation; #agentID; #agentLabel; #requestGrants; #speechBaseURL; #openAudio; #WebSocket;
   #audio; #grants; #granting; #renewTimer; #controller = new AbortController();
@@ -133,7 +135,7 @@ export class BrowserAudio {
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, this.#controller.signal]);
     const listen = { controller, speakerLabel: speaker, phrases, speakReplies };
-    const fail = stage => { if (this.#listen === listen) this.#fail(stage); };
+    const fail = (stage, error) => { if (this.#listen === listen) this.#fail(stage, error); };
     const replies = new ReplyInbox({ agentID: this.#agentID, signal,
       read: (cursor, readSignal) => this.#conversation.request(`messages?afterSequence=${cursor}`, 'GET', undefined, readSignal),
       deliver: reply => listen.speakReplies ? this.#playback.enqueue(reply) : undefined,
@@ -145,7 +147,7 @@ export class BrowserAudio {
         return this.#conversation.postUtterance(text, signal, listen.speakerLabel);
       },
       reply: utterance => replies.register(utterance),
-      onError: stage => fail(stage) });
+      onError: (stage, error) => fail(stage, error) });
     listen.transcripts = transcripts;
     listen.transcription = new RealtimeTranscription({ baseURL: this.#speechBaseURL, grants: () => this.#grants,
       sampleRate: SAMPLE_RATE, WebSocketImpl: this.#WebSocket,
@@ -181,12 +183,16 @@ export class BrowserAudio {
     listen.controller.abort();
   }
 
-  #fail(stage) {
+  #fail(stage, error) {
     const listen = this.#listen;
     if (!listen) return;
     this.#stop(listen);
-    console.warn(JSON.stringify({ event: 'browser_voice_pipeline_failed', stage }));
-    void this.#conversation.postStatus(voiceFailureMessage(stage), this.#controller.signal).catch(() => {});
+    const refusal = cortexRefusal(error);
+    console.warn(JSON.stringify({ event: 'browser_voice_pipeline_failed', stage, ...(refusal ? { refusal } : {}) }));
+    const status = refusal ? `${voiceFailureMessage(stage)} Seal Chat refused the post (${refusal}).` : voiceFailureMessage(stage);
+    void this.#conversation.postStatus(status, this.#controller.signal).catch(statusError => {
+      console.warn(JSON.stringify({ event: 'browser_voice_status_failed', stage, refusal: cortexRefusal(statusError) || 'no response' }));
+    });
   }
 
   // Explicit agent speech. Resolves only after playback into the microphone.
