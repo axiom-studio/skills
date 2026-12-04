@@ -499,7 +499,7 @@ export class LiveBrowserService {
         return this.#listen(session, input);
       case 'live-browser-speak':
         if (session.handoff.status === 'human') return this.#paused(session);
-        return { sessionId: session.id, ...(await this.#audio(session).speak(input.text, { speechModel: input.speechModel, voice: input.voice })) };
+        return { sessionId: session.id, ...(await this.#audio(session).speak(input.text)) };
       default: throw new Error('Unknown live browser action');
     }
   }
@@ -804,9 +804,8 @@ export class LiveBrowserService {
       tenantID: session.tenantID, agentID: session.agentID, conversationID: session.conversationID, sessionID: session.id,
       fetchAPI: this.#options.fetchAPI });
     session.audio = this.#deps.createAudio({ route: session.route, conversation, agentID: session.agentID,
-      agentLabel: session.agentLabel ?? 'Agent', speechBaseURL: this.#options.speechBaseURL, fetchAPI: this.#options.fetchAPI,
-      grants: { catalog: () => this.#api.audioCatalogGrant(grantSession),
-        audio: selection => this.#api.audioGrants(grantSession, selection) } });
+      agentLabel: session.agentLabel ?? 'Agent', speechBaseURL: this.#options.speechBaseURL,
+      grants: () => this.#api.audioGrants(grantSession) });
     return session.audio;
   }
 
@@ -820,7 +819,7 @@ export class LiveBrowserService {
     if (input.displayName !== undefined) audio.setAgentLabel(input.displayName);
     const state = await audio.listen({ speakerLabel: input.speakerLabel,
       wakePhrases: [...(input.displayName ? [input.displayName] : []), ...(input.wakePhrases ?? [])],
-      speakReplies: input.speakReplies ?? true, transcriptionModel: input.transcriptionModel, speechModel: input.speechModel, voice: input.voice });
+      speakReplies: input.speakReplies ?? true });
     return { sessionId: session.id, ...state };
   }
 

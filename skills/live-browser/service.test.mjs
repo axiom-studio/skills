@@ -92,8 +92,7 @@ function harness({ agentId = 'agent-1', conversationId = 'conv-1', detect, lease
       if (noticeFails) throw Object.assign(new Error('secret summary'), { status: 503 });
       return { posted: true };
     },
-    async audioCatalogGrant() { calls.push(['catalog']); return { token: 'c', expiresAt: later() }; },
-    async audioGrants() { calls.push(['audio']); return { transcriptionToken: 't', speechToken: 's', expiresAt: later() }; },
+    async audioGrants(session) { calls.push(['audio', session.grant]); return { transcriptionToken: 't', speechToken: 's', expiresAt: later() }; },
     sessionURL: id => `http://cortex/browser/v1/sessions/${id}/`,
   };
   const pages = [];
@@ -120,7 +119,7 @@ function harness({ agentId = 'agent-1', conversationId = 'conv-1', detect, lease
     createAudio: options => {
       calls.push(['createAudio', options.speechBaseURL]);
       return { listening: false, setAgentLabel: label => calls.push(['label', label]), stopListening() { this.listening = false; },
-        async listen(o) { this.listening = true; await options.grants.catalog(); await options.grants.audio({}); return { listening: true, speakerLabel: o.speakerLabel }; },
+        async listen(o) { this.listening = true; await options.grants(); return { listening: true, speakerLabel: o.speakerLabel }; },
         async speak() { return { delivery: 'played' }; }, close() {} };
     },
   };
@@ -301,7 +300,7 @@ test('listen and speak use the session grant and gateway grants, with no provide
     input: { sessionId: 'b-1', state: 'on', displayName: 'Ada', speakerLabel: 'Meeting participant' }, bindings: {} }),
   { sessionId: 'b-1', listening: true, speakerLabel: 'Meeting participant' });
   assert.ok(h.calls.some(call => call[0] === 'createAudio' && /llm-gateway/.test(call[1])));
-  assert.ok(h.calls.some(call => call[0] === 'catalog') && h.calls.some(call => call[0] === 'audio'));
+  assert.ok(h.calls.some(call => call[0] === 'audio' && /^grant-/.test(call[1])));
   assert.deepEqual(await h.service.execute('live-browser-speak', { runID: 'run-1', agentID: 'agent-1', input: { sessionId: 'b-1', text: 'Hello' }, bindings: {} }),
     { sessionId: 'b-1', delivery: 'played' });
   assert.deepEqual(await h.run('live-browser-listen', { sessionId: 'b-1', state: 'off' }), { sessionId: 'b-1', listening: false });

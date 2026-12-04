@@ -26,13 +26,21 @@ test('registration sends only the host invocation and validates the issued sessi
   await assert.rejects(api.register({ invocation: 'host-grant', durationMinutes: 0 }), /duration/);
 });
 
+const AUDIO_GRANTS = Object.freeze({
+  profile: { id: 1, name: 'Default', transcriptionModel: 'elevenlabs/scribe_v2_realtime', speechModel: 'elevenlabs/eleven_v4_turbo', voice: 'Rachel' },
+  session: {
+    transcription: { commitStrategy: 'vad', vadThreshold: 0.5, minSpeechDurationMs: 100, silenceSeconds: { live: 0.6, dictation: 3 } },
+    speech: { outputFormat: 'pcm_24000', frameChars: 4000, flushIdleMs: 500, keepaliveMs: 60000 },
+  },
+  transcriptionToken: 'stt', speechToken: 'tts',
+});
+
 test('session routes use the runtime grant', async () => {
   const requests = [];
   const later = () => new Date(Date.now() + 600000).toISOString();
   const replies = {
     'handoff-notice': { posted: true },
-    'catalog-grant': { token: 'catalog', expiresAt: later() },
-    grants: { transcriptionToken: 'stt', speechToken: 'tts', expiresAt: later() },
+    grants: { ...AUDIO_GRANTS, expiresAt: later() },
   };
   const api = new BrowserSessionAPI({ baseURL: 'http://sentinel.example/browser/v1/', fetchAPI: async (url, options) => {
     requests.push({ path: new URL(url).pathname, options });
@@ -40,13 +48,17 @@ test('session routes use the runtime grant', async () => {
   } });
   const session = { sessionId: 'b-1', grant: 'runtime-grant', tenantId: '7' };
   await api.handoffNotice(session, { handoffId: 'h-1', summary: 'Pay' });
-  assert.deepEqual(await api.audioCatalogGrant(session), { token: 'catalog', expiresAt: replies['catalog-grant'].expiresAt });
-  assert.equal((await api.audioGrants(session, { transcriptionModel: 'a', speechModel: 'b' })).speechToken, 'tts');
+  assert.deepEqual(await api.audioGrants(session), {
+    profile: AUDIO_GRANTS.profile,
+    session: {
+      transcription: { commitStrategy: 'vad', vadThreshold: 0.5, minSpeechDurationMs: 100, silenceSeconds: 0.6 },
+      speech: { outputFormat: 'pcm_24000', sampleRate: 24000, frameChars: 4000, flushIdleMs: 500, keepaliveMs: 60000 },
+    },
+    transcriptionToken: 'stt', speechToken: 'tts', expiresAt: replies.grants.expiresAt });
   assert.deepEqual(requests.map(r => `${r.options.method} ${r.path}`), [
-    'POST /browser/v1/sessions/b-1/handoff-notice', 'POST /browser/v1/sessions/b-1/audio/catalog-grant',
-    'POST /browser/v1/sessions/b-1/audio/grants']);
+    'POST /browser/v1/sessions/b-1/handoff-notice', 'POST /browser/v1/sessions/b-1/audio/grants']);
   assert.ok(requests.every(r => r.options.headers.Authorization === 'Bearer runtime-grant' && !r.options.headers['X-Cortex-Host-Invocation']));
-  assert.deepEqual(JSON.parse(requests[2].options.body), { transcriptionModel: 'a', speechModel: 'b' });
+  assert.deepEqual(JSON.parse(requests[1].options.body), {});
   assert.equal(api.sessionURL('b-1'), 'http://sentinel.example/browser/v1/sessions/b-1/');
 });
 
@@ -110,4 +122,25 @@ test('extend keeps a live session open with the runtime grant and accepts a rota
   await assert.rejects(api.extend(session, { durationMinutes: 0 }), /duration/);
   const gone = new BrowserSessionAPI({ baseURL: 'http://h/b/v1/', fetchAPI: async () => ({ ok: false, status: 410, json: async () => ({ error: 'runtime-grant' }) }) });
   await assert.rejects(gone.extend(session, { durationMinutes: 30 }), error => error.status === 410 && !/runtime-grant/.test(error.message));
+});
+
+test('audio grants refuse a reply without a complete voice profile and session', async () => {
+  const later = new Date(Date.now() + 600000).toISOString();
+  const broken = [
+    { profile: undefined },
+    { profile: { ...AUDIO_GRANTS.profile, speechModel: '' } },
+    { profile: { ...AUDIO_GRANTS.profile, id: 0 } },
+    { session: undefined },
+    { session: { ...AUDIO_GRANTS.session, speech: { ...AUDIO_GRANTS.session.speech, outputFormat: 'mp3_44100_128' } } },
+    { session: { ...AUDIO_GRANTS.session, speech: { ...AUDIO_GRANTS.session.speech, frameChars: 9000 } } },
+    { session: { ...AUDIO_GRANTS.session, transcription: { ...AUDIO_GRANTS.session.transcription, silenceSeconds: { dictation: 3 } } } },
+    { session: { ...AUDIO_GRANTS.session, transcription: { ...AUDIO_GRANTS.session.transcription, vadThreshold: '0.5' } } },
+    { speechToken: '' },
+  ];
+  for (const change of broken) {
+    const api = new BrowserSessionAPI({ baseURL: 'http://sentinel.example/browser/v1/',
+      fetchAPI: async () => ({ ok: true, json: async () => ({ result: { ...AUDIO_GRANTS, expiresAt: later, ...change } }) }) });
+    await assert.rejects(api.audioGrants({ sessionId: 'b-1', grant: 'g', tenantId: '7' }),
+      error => /^Cortex returned (an )?invalid/.test(error.message) && !/stt|tts/.test(error.message), JSON.stringify(change));
+  }
 });

@@ -83,7 +83,7 @@ test('rapid committed transcripts all register without waiting for replies', asy
   const queue = new TranscriptQueue({ signal: s.controller.signal,
     postUtterance: async text => ({ id: text, sequence: ++sequence }),
     reply: message => s.inbox.register(message), onError: error => s.errors.push(error) });
-  for (let n = 0; n < 32; n++) queue.enqueueText(`utterance-${n}`);
+  for (let n = 0; n < 32; n++) queue.enqueue(`utterance-${n}`);
   await queue.drain(); await tick();
   assert.equal(s.inbox.pending.size, 32);
   assert.deepEqual(s.errors, []);
