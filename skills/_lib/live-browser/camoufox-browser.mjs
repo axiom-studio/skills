@@ -140,11 +140,13 @@ export const FIREFOX_PREFS = Object.freeze({
   // a pod, so every site gets its own content process.
   'fission.autostart': true,
   'fission.webContentIsolationStrategy': 1,
-  // The slot has only a loopback interface and reaches the internet through
-  // its proxy: without these WebRTC gathers no candidates, and meetings
-  // relay over TURN-over-TLS through the proxy.
+  // Pages reach the web through the slot proxy, but the slot also carries UDP
+  // directly. Camoufox ships proxy_only_if_behind_proxy on, which keeps WebRTC
+  // off UDP whenever a proxy is set: meetings that offer only UDP (Google
+  // Meet) then fail ICE and fall back to the pre-join screen.
   'media.peerconnection.ice.default_address_only': false,
   'media.peerconnection.ice.loopback': true,
+  'media.peerconnection.ice.proxy_only_if_behind_proxy': false,
   // A bounded disk cache (KiB), so a profile stays small to save and restore.
   'browser.cache.disk.capacity': 262144,
   'browser.cache.disk.smart_size.enabled': false,
