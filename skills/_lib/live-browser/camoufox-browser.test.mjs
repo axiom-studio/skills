@@ -151,6 +151,7 @@ test('Firefox runs with site isolation, loopback WebRTC, a bounded cache and loc
       'fission.webContentIsolationStrategy': 1,
       'media.peerconnection.ice.default_address_only': false,
       'media.peerconnection.ice.loopback': true,
+      'media.peerconnection.ice.proxy_only_if_behind_proxy': false,
       'browser.cache.disk.capacity': 262144,
       'browser.cache.disk.smart_size.enabled': false,
       'network.proxy.allow_hijacking_localhost': true,
