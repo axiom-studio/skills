@@ -3,7 +3,7 @@
 # as that slot's user. The slot server comes from the chat sandbox image of
 # the same Cortex build: the published chat sandbox image of a Cortex release,
 # pinned by digest. A local build can pass its own with --build-arg.
-ARG SLOT_SERVER_IMAGE=docker.io/axiomstudio/openseal-chat-sandbox:v2.3.166@sha256:a4108fef283a343f5db5b09f8427e54ea5b8098872372c93eeb1d93969775d1f
+ARG SLOT_SERVER_IMAGE=docker.io/axiomstudio/openseal-chat-sandbox:v2.3.171@sha256:6739fc92800267243ff39ab541692a6e5f10c4e1c32408f6402f03e3b0bf3d42
 FROM ${SLOT_SERVER_IMAGE} AS slot
 
 # Release bumps only change the "version" fields; blank them so the npm layer
