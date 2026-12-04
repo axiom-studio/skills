@@ -13,6 +13,7 @@ test('wake phrases match whole Unicode words without regex interpolation', () =>
 
 test('speaker evidence is time bounded and ambiguity stays unknown', () => {
   assert.equal(attributeSpeaker([{ at: 2, speakers: ['Kevin'] }], 1, 3), 'Kevin');
+  assert.equal(attributeSpeaker([{ at: 1, speakers: [] }, { at: 2, speakers: ['Kevin'] }, { at: 3, speakers: [] }], 1, 3), 'Kevin');
   for (const samples of [[], [{ at: 4, speakers: ['Kevin'] }],
     [{ at: 2, speakers: ['Kevin', 'Piyush'] }],
     [{ at: 1, speakers: ['Kevin'] }, { at: 2, speakers: ['Piyush'] }],
