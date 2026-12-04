@@ -50,8 +50,8 @@ test('speech options come from the tenant gateway catalog', async () => {
     fetchAPI: async (url, request) => {
       requests.push({ url: new URL(url), authorization: request.headers.Authorization });
       const speech = new URL(url).searchParams.get('surface') === 'audio.speech';
-      return { ok: true, json: async () => ({ data: [{ id: speech ? 'tts' : 'whisper',
-        model_ref: speech ? 'openai/tts' : 'openai/whisper', display_name: speech ? 'Talk' : 'Listen',
+      return { ok: true, json: async () => ({ data: [{ id: speech ? 'openai/tts' : 'openai/whisper',
+        model_ref: speech ? '~b3BlbmFpL3R0cw' : '~b3BlbmFpL3doaXNwZXI', display_name: speech ? 'Talk' : 'Listen',
         surfaces: [speech ? 'audio.speech' : 'audio.transcriptions'],
         supported_voices: speech ? ['alloy'] : [] }], links: { next: null } }) };
     },

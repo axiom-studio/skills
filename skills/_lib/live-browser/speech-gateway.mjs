@@ -87,7 +87,9 @@ export async function availableSpeechModels({ baseURL, token, fetchAPI = fetch }
     }
     if (url) throw new Error('speech model catalog exceeds the supported page limit');
     return models.filter(model => Array.isArray(model.surfaces) && model.surfaces.includes(surface))
-      .map(model => ({ id: model.model_ref || model.id, name: model.display_name || model.id,
+      // The model id, not the opaque model_ref: audio grants and the speech API
+      // take the id.
+      .map(model => ({ id: model.id, name: model.display_name || model.id,
         voices: Array.isArray(model.supported_voices) ? model.supported_voices : [] }))
       .filter(model => typeof model.id === 'string' && model.id.trim());
   };
