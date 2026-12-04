@@ -57,6 +57,14 @@ function speechRefusal(type, status) {
   return SPEECH_REFUSALS.get(type) ?? (status === 401 ? SPEECH_REFUSALS.get('auth_error') : undefined);
 }
 
+// The gateway's own words for an error it did not classify, so the agent and
+// the logs say what failed instead of a generic notice.
+function gatewayError(prefix, type, error) {
+  const detail = typeof error === 'string' ? error : error === undefined ? '' : JSON.stringify(error);
+  const text = [type, detail].filter(Boolean).join(': ').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  return text ? `${prefix}: ${text.slice(0, 300)}` : `${prefix} with a voice service error.`;
+}
+
 export function gatewaySocketURL(baseURL, path, params) {
   const base = new URL(baseURL);
   if (!['http:', 'https:'].includes(base.protocol)) throw new Error('The speech gateway URL must be HTTP');
@@ -365,7 +373,7 @@ export function openSpeech({ baseURL, grants, play, signal, onPlaybackStart = ()
     }
     // Terminal errors carry an error and are followed by the close.
     const refusal = speechRefusal(type, message?.status);
-    if (message?.error || refusal) settle(new Error(refusal ?? 'Speech stopped with a voice service error.'));
+    if (message?.error || refusal) settle(new Error(refusal ?? gatewayError('Speech stopped', type, message.error)));
   };
   socket.onerror = () => settle(new Error('Speech connection failed'));
   socket.onclose = () => { if (!final) settle(new Error('Speech connection closed')); };

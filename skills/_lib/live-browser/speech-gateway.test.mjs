@@ -287,6 +287,10 @@ test('speech asks for audio after an idle pause and fails on refusals or an earl
   const empty = speakRealtime('Hi', { baseURL: gateway.baseURL, grants, play: async () => {} });
   (await gateway.connection(2)).json({ message_type: 'final', characters: 2 });
   await assert.rejects(empty, /No speech audio/);
+
+  const unknown = speakRealtime('Hi', { baseURL: gateway.baseURL, grants, play: async () => {} });
+  (await gateway.connection(3)).json({ message_type: 'upstream_error', error: 'ElevenLabs closed the session.' });
+  await assert.rejects(unknown, error => error.message === 'Speech stopped: upstream_error: ElevenLabs closed the session.');
 });
 
 test('canceled speech closes its socket', async t => {
