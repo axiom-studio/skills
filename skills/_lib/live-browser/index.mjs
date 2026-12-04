@@ -26,3 +26,6 @@ export { SpeechPlayback, handleSpeak } from './speech-playback.mjs';
 export { timedVoiceStage } from './voice-latency.mjs';
 export { realtimeFailureStage, realtimeProviderFailureStage, voiceFailureMessage } from './voice-failure.mjs';
 export { BrowserProfileBusyError, PersistentBrowserProfile, PROFILE_ROOT, PROFILE_WAIT_MS, siteOf } from './browser-profile.mjs';
+export { activeSpeakerSourceFor } from './active-speaker.mjs';
+export { MeetActiveSpeakerSource, MEET_SELECTORS, readMeetSpeakers } from './meet-active-speaker.mjs';
+export { PolledSpeakerSource, SAMPLE_INTERVAL_MS, cleanSpeakers } from './speaker-sampler.mjs';
