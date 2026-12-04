@@ -44,7 +44,7 @@ test('speech PCM at the speech socket rate reaches a real PulseAudio microphone 
     const tone = Buffer.alloc(9600);
     for (let i = 0; i < 4800; i++) tone.writeInt16LE(Math.round(Math.sin(i * 2 * Math.PI * 440 / 24000) * 6000), i * 2);
     const started = performance.now();
-    await audio.speak(tone, 24000);
+    await audio.playback.play(tone, 24000);
     const heardAt = await Promise.race([audible, new Promise((_, reject) => {
       audioDeadline = setTimeout(() => reject(new Error('No native microphone PCM received')), 5000);
     })]);

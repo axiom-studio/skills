@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activeSpeakerSourceFor } from './active-speaker.mjs';
+import { activeSpeakerSourceFor, pageSpeakerHints } from './active-speaker.mjs';
 import { MeetActiveSpeakerSource } from './meet-active-speaker.mjs';
 import { cleanSpeakers, PolledSpeakerSource } from './speaker-sampler.mjs';
 
@@ -88,4 +88,16 @@ test('stop ends the samples promptly, mid-wait', async () => {
   source.stop();
   assert.equal((await pending).done, true);
   assert.equal(page.calls.length, 1);
+});
+
+test('page speaker hints stamp samples with the edge clock; a site without a reader gives none', async () => {
+  const page = Object.assign(scriptedPage([['Ada Lovelace'], ['You', 'Grace Hopper']]), { url: () => 'https://meet.google.com/abc-defg-hij' });
+  const hints = pageSpeakerHints(page, { selfName: 'you', intervalMs: 1 });
+  let clock = 40;
+  const samples = await collect(hints.start(() => (clock += 20)), 2);
+  hints.stop();
+  assert.deepEqual(samples, [{ at: 60, speakers: ['Ada Lovelace'] }, { at: 80, speakers: ['Grace Hopper'] }]);
+  const other = pageSpeakerHints({ url: () => 'https://zoom.us/j/1' });
+  assert.deepEqual(await collect(other.start(() => 0)), []);
+  other.stop();
 });

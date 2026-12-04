@@ -18,3 +18,17 @@ export function activeSpeakerSourceFor(url, options = {}) {
   }
   return SOURCES.get(origin)?.(options) ?? null;
 }
+
+// The call edge's SpeakerHints port for one page: samples are stamped with
+// the clock the edge passes (its audio clock). A site without a reader gives
+// no hints, and the engine labels its turns "Unknown speaker".
+export function pageSpeakerHints(page, { selfName = '', intervalMs } = {}) {
+  let source;
+  return {
+    start(clock) {
+      source = activeSpeakerSourceFor(page.url(), { selfName, now: clock, ...(intervalMs ? { intervalMs } : {}) });
+      return source ? source.start(page) : [];
+    },
+    stop() { source?.stop(); },
+  };
+}

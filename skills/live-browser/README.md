@@ -27,8 +27,8 @@ For reading, searching and comparing pages use the Lightpanda browser Skill
 | `live-browser-request-handoff {sessionId, reason, summary}` | read | `reason`: payment, submit, login, personal_data, destructive, captcha, other. Returns `requiresHuman: true` with `challenges: ["manual_confirmation"]`. |
 | `live-browser-close-tab {sessionId, tab}` | read | Closes one tab (never the last) and returns `openTabs`. |
 | `live-browser-close {sessionId}` | read | Closes Camoufox (the profile is flushed, then saved by the browser pool), frees the browser for the next task and revokes the session. |
-| `live-browser-listen {sessionId, state: on\|off, speakerLabel?, displayName?, wakePhrases?, speakReplies?}` | write | The LLM gateway's realtime transcription socket with the HelloSeal call's voice profile (models, voice and session parameters come from Cortex, never from the agent). |
-| `live-browser-speak {sessionId, text}` | write | The LLM gateway's realtime speech socket with the same voice profile. |
+| `live-browser-listen {sessionId, state: on\|off, displayName?}` | write | Joins the page's audio as a call in the server call engine (a meeting is a call): page audio goes up, the agent's spoken replies come down into the page's microphone, and Google Meet's active speaker is sent as speaker hints. The engine posts every turn to the chat with its speaker and handles barge-in; voice profile and settings are the HelloSeal call's, never the agent's. `displayName` keeps the agent's own tile out of the speakers. Returns `{listening, callSessionId}`. |
+| `live-browser-speak {sessionId, text}` | write | An announcement in the joined call, spoken by the engine with the call's voice; `delivery` is `played`, or `stopped` when someone talked over it. Fails when no call is joined. |
 
 ## Tabs
 
@@ -118,6 +118,8 @@ context, crash) and session or permission failures remain errors.
 
 Joining a video call is an ordinary task described in the Skill instructions
 (navigate, type the display name, Ask to join, wait for admission, listen);
+the audio then runs as a call in the server call engine (see the
+[PROTOCOL](../_lib/live-browser/README.md#protocol-edge--call-engine-v1)).
 there is no site-specific code.
 
 ## Host interface
@@ -136,13 +138,10 @@ longer deployed as a per-tenant runtime.
 - `CORTEX_BROWSER_API_URL` (default
   `http://sentinel.axiomcd.svc.cluster.local/orchestrator/agent/browser/v1/`)
   for session registration, human-command authorization, handoff notices,
-  conversation/transcript posts, the voice profile with its audio grants and
-  profile-command authorization. `AXIOM_SPEECH_API_URL` (default
-  `http://axiomcloud.axiomcd.svc.cluster.local/rest/v1/llm-gateway/v1/`): the
-  gateway whose realtime transcription and speech WebSockets
-  (`audio/transcriptions/realtime`, `audio/speech/realtime`) the meeting audio
-  uses; in a slot both go through the slot's relay at
-  `127.0.0.1:8082`. `CORTEX_TENANT_ID`: the tenant of the slot's owner (set
+  status posts and profile-command authorization. `AXIOM_CALL_ENGINE_URL`
+  (default `http://axiomcloud.axiomcd.svc.cluster.local/rest/v1/openseal/call`):
+  the call engine's WebSocket that a joined meeting's audio uses; in a slot
+  both go through the slot's relay at `127.0.0.1:8082`. `CORTEX_TENANT_ID`: the tenant of the slot's owner (set
   by the pool); profile commands for any other tenant are refused.
 - `LIVE_BROWSER_SLOT_PROXY` (`http://127.0.0.1:3128` in a slot): when set,
   every launch uses exactly this proxy, never probes, and ignores the

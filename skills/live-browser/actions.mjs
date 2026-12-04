@@ -46,8 +46,7 @@ export const schemas = Object.freeze({
     ['sessionId', 'oneTimeCode']),
   'live-browser-close-tab': object({ sessionId, tab }, ['sessionId', 'tab']),
   'live-browser-close': object({ sessionId }, ['sessionId']),
-  'live-browser-listen': object({ sessionId, state: { type: 'string', enum: ['on', 'off'] }, speakerLabel: label, displayName: label,
-    wakePhrases: { type: 'array', maxItems: 8, items: label }, speakReplies: { type: 'boolean', default: true } }, ['sessionId', 'state']),
+  'live-browser-listen': object({ sessionId, state: { type: 'string', enum: ['on', 'off'] }, displayName: label }, ['sessionId', 'state']),
   'live-browser-speak': object({ sessionId, text: { type: 'string', minLength: 1, maxLength: 3000 } }, ['sessionId', 'text']),
 });
 

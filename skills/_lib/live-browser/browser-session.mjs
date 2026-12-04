@@ -33,50 +33,6 @@ function future(value, name) {
   return new Date(at).toISOString();
 }
 
-const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/;
-const VOICE = /^[^\u0000-\u001f\u007f]{1,128}$/;
-
-function voiceProfile(value) {
-  if (!value || typeof value !== 'object' || !Number.isSafeInteger(value.id) || value.id < 1) throw new Error('Cortex returned an invalid voice profile');
-  return { id: value.id, name: text(value.name, 'voice profile name'),
-    transcriptionModel: text(value.transcriptionModel, 'transcription model', MODEL),
-    speechModel: text(value.speechModel, 'speech model', MODEL), voice: text(value.voice, 'voice', VOICE) };
-}
-
-function number(value, name, min, max, integer = false) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value))) {
-    throw new Error(`Cortex returned an invalid ${name}`);
-  }
-  return value;
-}
-
-// The realtime session parameters of the voice profile, read in this one
-// place so the rest of the runtime does not depend on Cortex's field names.
-// The live browser hears a conversation, so it uses the "live" pause.
-export function voiceSession(value) {
-  const transcription = value?.transcription, speech = value?.speech;
-  if (!transcription || typeof transcription !== 'object' || !speech || typeof speech !== 'object') {
-    throw new Error('Cortex returned invalid voice session parameters');
-  }
-  const format = /^pcm_([0-9]{4,5})$/.exec(text(speech.outputFormat, 'speech output format'));
-  const sampleRate = format ? Number(format[1]) : NaN;
-  if (!(sampleRate >= 8000 && sampleRate <= 48000)) throw new Error('Cortex returned an invalid speech output format');
-  return {
-    transcription: {
-      commitStrategy: text(transcription.commitStrategy, 'transcription commit strategy', /^[a-z_]{1,32}$/),
-      vadThreshold: number(transcription.vadThreshold, 'VAD threshold', 0, 1),
-      minSpeechDurationMs: number(transcription.minSpeechDurationMs, 'minimum speech duration', 0, 10000, true),
-      silenceSeconds: number(transcription.silenceSeconds?.live, 'live silence', 0.1, 30),
-    },
-    speech: {
-      outputFormat: speech.outputFormat, sampleRate,
-      frameChars: number(speech.frameChars, 'speech frame size', 1, 5000, true),
-      flushIdleMs: number(speech.flushIdleMs, 'speech flush delay', 1, 60000, true),
-      keepaliveMs: number(speech.keepaliveMs, 'speech keepalive', 1000, 170000, true),
-    },
-  };
-}
-
 // Typed Cortex refusals the agent must explain to the user. Only the code is
 // read from the reply; the message is owned here, so server text is never
 // relayed.
@@ -109,8 +65,8 @@ export class BrowserSessionAPI {
   // Raw fetch for presigned object-storage URLs issued by Cortex.
   get fetchAPI() { return this.#fetch; }
 
-  // Base for the session's conversation, messages and transcript routes,
-  // authenticated with the session grant (requires host:browser:audio).
+  // Base for the session's conversation and messages routes, authenticated
+  // with the session grant.
   sessionURL(sessionID) { return this.url(`sessions/${encodeURIComponent(text(sessionID, 'session', ID))}/`).toString(); }
 
   async request(path, { invocation, grant, tenantID, body, method = 'POST', headers: extra = {} }) {
@@ -177,15 +133,5 @@ export class BrowserSessionAPI {
   // POST sessions/{id}/handoff-notice: Cortex posts the take-over link in chat.
   async handoffNotice(session, { handoffId, summary }) {
     return this.#session('handoff-notice', session, { body: { handoffId, summary } });
-  }
-
-  // POST sessions/{id}/audio/grants {} -> the voice profile Cortex chose for
-  // this agent (the HelloSeal call's profile), the realtime session
-  // parameters, and grants for exactly the profile's two models.
-  async audioGrants(session) {
-    const result = await this.#session('audio/grants', session, { body: {} });
-    return { profile: voiceProfile(result.profile), session: voiceSession(result.session),
-      transcriptionToken: text(result.transcriptionToken, 'transcription grant'),
-      speechToken: text(result.speechToken, 'speech grant'), expiresAt: future(result.expiresAt, 'audio grant expiry') };
   }
 }

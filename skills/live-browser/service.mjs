@@ -1,7 +1,7 @@
 import {
-  BrowserAudio, BrowserDesktopInput, BrowserHandoff, BrowserPausedError, BROWSER_HANDOFF_REASONS,
+  BrowserDesktopInput, BrowserHandoff, BrowserPausedError, BROWSER_HANDOFF_REASONS, CallEdge,
   CortexConversation, PersistentBrowserProfile, PROFILE_WAIT_MS, createAudioRoute, createBrowserDesktop, detectBrowserIntervention,
-  hostInvocation, launchCamoufox, openBrowserRFB, openBrowserVideo,
+  engineSocket, hostInvocation, launchCamoufox, openAudio, openBrowserRFB, openBrowserVideo, pageSpeakerHints, timedVoiceStage,
 } from '@axiom/live-browser';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -113,16 +113,16 @@ export class LiveBrowserService {
     idleMs = 30 * MINUTE, maxLifetimeMs = 8 * 60 * MINUTE, replyWaitMs = 60 * MINUTE, extendMarginMs = 2 * MINUTE,
     leaseMs = 300000, profileWaitMs = PROFILE_WAIT_MS, closeTimeoutMs = 30000, fetchAPI = fetch, now = Date.now,
     paymentWatchMs = 45000, paymentPollMs = 1000, uploadRoot = tmpdir(),
-    speechBaseURL = 'http://axiomcloud.axiomcd.svc.cluster.local/rest/v1/llm-gateway/v1/' } = {}) {
+    callEngineURL = 'http://axiomcloud.axiomcd.svc.cluster.local/rest/v1/openseal/call' } = {}) {
     if (!api || typeof authorize !== 'function') throw new Error('Live browser host API is required');
     this.#api = api;
     this.#authorize = authorize;
     this.#authorizeProfile = authorizeProfile;
     this.#profile = profile;
-    this.#options = { tenantID: tenantID === undefined || tenantID === '' ? undefined : String(tenantID), slotProxy: slotProxy || undefined, humanWaitMs, idleMs, maxLifetimeMs, replyWaitMs, extendMarginMs, leaseMs, profileWaitMs, closeTimeoutMs, fetchAPI, now, speechBaseURL,
+    this.#options = { tenantID: tenantID === undefined || tenantID === '' ? undefined : String(tenantID), slotProxy: slotProxy || undefined, humanWaitMs, idleMs, maxLifetimeMs, replyWaitMs, extendMarginMs, leaseMs, profileWaitMs, closeTimeoutMs, fetchAPI, now, callEngineURL,
       paymentWatchMs, paymentPollMs, uploadRoot };
     this.#deps = { launch: launchCamoufox, createDesktop: createBrowserDesktop, createAudioRoute,
-      createAudio: options => new BrowserAudio(options), openVideo: openBrowserVideo, openRFB: openBrowserRFB, desktopInput: options => new BrowserDesktopInput(options), detectIntervention: detectBrowserIntervention,
+      openAudio, createCallEdge: options => new CallEdge(options), openVideo: openBrowserVideo, openRFB: openBrowserRFB, desktopInput: options => new BrowserDesktopInput(options), detectIntervention: detectBrowserIntervention,
       ...deps };
   }
 
@@ -153,7 +153,7 @@ export class LiveBrowserService {
       ...(handoff?.intervention ? { intervention: handoff.intervention } : {}),
       ...(lease ? { lease: { expiresAt: new Date(lease.expiresAt).toISOString() } } : {}),
       profile: this.#profile.status,
-      audio: { listening: session.audio?.listening === true },
+      audio: { listening: session.call?.listening === true },
       expiresAt: session.expiresAt,
     };
   }
@@ -499,7 +499,8 @@ export class LiveBrowserService {
         return this.#listen(session, input);
       case 'live-browser-speak':
         if (session.handoff.status === 'human') return this.#paused(session);
-        return { sessionId: session.id, ...(await this.#audio(session).speak(input.text)) };
+        if (!session.call?.listening) throw new Error('No call is joined in this browser; join it with live-browser-listen state on first');
+        return { sessionId: session.id, delivery: await session.call.say(input.text) };
       default: throw new Error('Unknown live browser action');
     }
   }
@@ -537,7 +538,7 @@ export class LiveBrowserService {
   #idle(session) {
     const paying = session.payment && session.payment.until >= this.#options.now();
     return !session.closing && Boolean(session.context) && !this.#waiting(session) && !(session.opening > 0) &&
-      session.audio?.listening !== true && !paying;
+      session.call?.listening !== true && !paying;
   }
 
   #arm(session) {
@@ -575,7 +576,10 @@ export class LiveBrowserService {
       { durationMinutes: Math.min(minutes(this.#options.idleMs), Math.floor(remaining / MINUTE)) });
     if (session.closed) return;
     session.expiresAt = extended.expiresAt;
-    if (extended.grant) session.grant = extended.grant;
+    if (extended.grant) {
+      session.grant = extended.grant;
+      session.call?.setGrant(extended.grant);
+    }
   }
 
   #redacted(session, page = session.page) {
@@ -795,32 +799,50 @@ export class LiveBrowserService {
       checkChallenges: true, message };
   }
 
-  // Page audio uses the session grant: Cortex accepts it only when the
-  // session's registration carried host:browser:audio.
-  #audio(session) {
-    if (session.audio) return session.audio;
-    const grantSession = { sessionId: session.id, grant: session.grant, tenantId: session.tenantID };
+  // A meeting is a call (call-engine design §5): the page audio and the
+  // agent microphone become the two audio ends of a call session in the
+  // server call engine, which posts every turn to this conversation and
+  // speaks the agent's replies. The engine authenticates the session grant;
+  // Cortex accepts it for audio only when the registration carried
+  // host:browser:audio.
+  async #listen(session, input) {
+    if (input.state === 'off') {
+      const call = session.call;
+      session.call = undefined;
+      await call?.leave('left');
+      return { sessionId: session.id, listening: false };
+    }
+    if (session.call?.listening) return { sessionId: session.id, ...session.call.state };
+    const audio = this.#deps.openAudio(session.route.commands);
+    const call = this.#deps.createCallEdge({
+      capture: audio.capture, playback: audio.playback,
+      hints: pageSpeakerHints(session.page, { selfName: input.displayName ?? '' }),
+      engine: engineSocket({ url: this.#options.callEngineURL }),
+      hello: { mode: 'meeting', conversationId: session.conversationID, browserSessionId: session.id, sessionGrant: session.grant,
+        tenantId: session.tenantID, agentId: session.agentID, ...(input.displayName ? { displayName: input.displayName } : {}) },
+      onLost: () => this.#callLost(session),
+      onEnded: () => audio.close(),
+    });
+    session.call = call;
+    try {
+      return { sessionId: session.id, ...(await timedVoiceStage('call_join', () => call.join())) };
+    } catch (error) {
+      if (session.call === call) session.call = undefined;
+      throw new Error(error?.expose === true ? error.message : 'The call service is unavailable; the meeting audio was not joined');
+    }
+  }
+
+  // The engine could not be reached again after a drop, so it may not have
+  // written the end of the call: say so in the chat.
+  #callLost(session) {
+    if (session.closed) return;
     const conversation = new CortexConversation({ baseURL: this.#api.sessionURL(session.id), grant: session.grant,
       tenantID: session.tenantID, agentID: session.agentID, conversationID: session.conversationID, sessionID: session.id,
       fetchAPI: this.#options.fetchAPI });
-    session.audio = this.#deps.createAudio({ route: session.route, conversation, agentID: session.agentID,
-      agentLabel: session.agentLabel ?? 'Agent', speechBaseURL: this.#options.speechBaseURL,
-      grants: () => this.#api.audioGrants(grantSession) });
-    return session.audio;
-  }
-
-  async #listen(session, input) {
-    if (input.state === 'off') {
-      session.audio?.stopListening();
-      return { sessionId: session.id, listening: false };
-    }
-    if (input.displayName !== undefined) session.agentLabel = input.displayName;
-    const audio = this.#audio(session);
-    if (input.displayName !== undefined) audio.setAgentLabel(input.displayName);
-    const state = await audio.listen({ speakerLabel: input.speakerLabel,
-      wakePhrases: [...(input.displayName ? [input.displayName] : []), ...(input.wakePhrases ?? [])],
-      speakReplies: input.speakReplies ?? true });
-    return { sessionId: session.id, ...state };
+    void conversation.postStatus('I lost the connection to the call service and stopped listening to the meeting. ' +
+      'Join it again with live-browser-listen to continue.').catch(() => {
+      console.warn(JSON.stringify({ event: 'live_browser_call_lost_status_failed' }));
+    });
   }
 
   // Host-only: verifies a human proof for this exact command with Cortex.
@@ -935,7 +957,7 @@ export class LiveBrowserService {
     session.closed = session.closing = true;
     clearTimeout(session.expiry);
     for (const video of session.video) video.abort();
-    session.audio?.close();
+    session.call?.close();
     // The profile stays leased until Firefox has really exited, even when
     // closing takes longer than the bounded wait here.
     // A browser still launching is closed once it is up.
