@@ -114,7 +114,10 @@ test('input validation enforces the declared shapes', () => {
   assert.throws(() => validateInput('live-browser-fill', { sessionId: 'b-1', target: 's1:e1', value: 'x', intent: 'Type', extra: 1 }), /unknown field/);
   assert.throws(() => validateInput('live-browser-listen', { sessionId: 'b-1', state: 'maybe' }), /state is invalid/);
   assert.throws(() => validateInput('live-browser-scroll', { sessionId: 'b-1', dy: 20000 }), /out of range/);
-  assert.equal(validateInput('live-browser-listen', { sessionId: 'b-1', state: 'on', wakePhrases: ['Ada'] }).state, 'on');
+  assert.equal(validateInput('live-browser-listen', { sessionId: 'b-1', state: 'on', displayName: 'Ada' }).state, 'on');
+  for (const removed of ['wakePhrases', 'speakReplies', 'speakerLabel']) {
+    assert.throws(() => validateInput('live-browser-listen', { sessionId: 'b-1', state: 'on', [removed]: 'x' }), /unknown field/);
+  }
   assert.throws(() => validateInput('live-browser-start', { durationMinutes: 30 }), /unknown field/);
   assert.throws(() => validateInput('live-browser-sign-in', { sessionId: 'b-1', password: 'x' }), /unknown field/);
   assert.throws(() => validateInput('live-browser-sign-in', { sessionId: 'b-1', oneTimeCode: '12' }), /oneTimeCode is invalid/);
@@ -163,8 +166,8 @@ test('in a slot the runtime uses the slot proxy, the slot profile and the relaye
   assert.equal(PROFILE_ROOT, '/tmp/profile');
   assert.deepEqual(serviceOptions({
     CORTEX_TENANT_ID: '42', LIVE_BROWSER_SLOT_PROXY: 'http://127.0.0.1:3128', LIVE_BROWSER_PROFILE_ROOT: '/tmp/profile',
-    AXIOM_SPEECH_API_URL: 'http://127.0.0.1:8082/rest/v1/llm-gateway/v1/',
-  }), { tenantID: '42', slotProxy: 'http://127.0.0.1:3128', profileRoot: '/tmp/profile', speechBaseURL: 'http://127.0.0.1:8082/rest/v1/llm-gateway/v1/' });
+    AXIOM_CALL_ENGINE_URL: 'http://127.0.0.1:8082/rest/v1/openseal/call',
+  }), { tenantID: '42', slotProxy: 'http://127.0.0.1:3128', profileRoot: '/tmp/profile', callEngineURL: 'http://127.0.0.1:8082/rest/v1/openseal/call' });
   assert.deepEqual(serviceOptions({ CORTEX_TENANT_ID: '42' }), { tenantID: '42', profileRoot: PROFILE_ROOT });
   assert.throws(() => serviceOptions({ LIVE_BROWSER_SLOT_PROXY: 'http://user:pass@proxy.example:8080' }), /slot proxy is invalid/);
 });

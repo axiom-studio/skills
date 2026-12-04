@@ -118,7 +118,7 @@ export function serviceOptions(env = process.env) {
     tenantID: env.CORTEX_TENANT_ID,
     ...(proxy ? { slotProxy: proxy.server } : {}),
     profileRoot: env.LIVE_BROWSER_PROFILE_ROOT || PROFILE_ROOT,
-    ...(env.AXIOM_SPEECH_API_URL ? { speechBaseURL: env.AXIOM_SPEECH_API_URL } : {}),
+    ...(env.AXIOM_CALL_ENGINE_URL ? { callEngineURL: env.AXIOM_CALL_ENGINE_URL } : {}),
   };
 }
 

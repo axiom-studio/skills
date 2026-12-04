@@ -92,7 +92,6 @@ function harness({ agentId = 'agent-1', conversationId = 'conv-1', detect, lease
       if (noticeFails) throw Object.assign(new Error('secret summary'), { status: 503 });
       return { posted: true };
     },
-    async audioGrants(session) { calls.push(['audio', session.grant]); return { transcriptionToken: 't', speechToken: 's', expiresAt: later() }; },
     sessionURL: id => `http://cortex/browser/v1/sessions/${id}/`,
   };
   const pages = [];
@@ -116,11 +115,19 @@ function harness({ agentId = 'agent-1', conversationId = 'conv-1', detect, lease
     } }),
     openRFB: async () => { throw new Error('no rfb'); },
     detectIntervention: detect ?? (async () => undefined),
-    createAudio: options => {
-      calls.push(['createAudio', options.speechBaseURL]);
-      return { listening: false, setAgentLabel: label => calls.push(['label', label]), stopListening() { this.listening = false; },
-        async listen(o) { this.listening = true; await options.grants(); return { listening: true, speakerLabel: o.speakerLabel }; },
-        async speak() { return { delivery: 'played' }; }, close() {} };
+    openAudio: commands => {
+      calls.push(['openAudio', commands]);
+      return { capture: { start() {}, stop() {} }, playback: { async play() {}, stop() {} }, close: () => calls.push(['audio-close']) };
+    },
+    createCallEdge: options => {
+      calls.push(['callEdge', options]);
+      let state = 'idle';
+      return { get listening() { return state === 'live'; }, get state() { return { listening: state === 'live', callSessionId: 'call-1' }; },
+        async join() { state = 'live'; return this.state; },
+        async leave(reason) { calls.push(['leave', reason]); state = 'ended'; options.onEnded(); return this.state; },
+        close(reason) { calls.push(['call-close', reason]); state = 'ended'; options.onEnded(); },
+        setGrant: grant => calls.push(['call-grant', grant]),
+        async say(text) { calls.push(['say', text]); return 'played'; } };
     },
   };
   const authorize = async ({ command, sessionGrant }) => {
@@ -293,17 +300,27 @@ test('watch streams without a lease; lease video needs the owner; close revokes 
   await assert.rejects(h.control('b-1', { type: 'status' }), /could not be completed/);
 });
 
-test('listen and speak use the session grant and gateway grants, with no provider credential', async () => {
+test('listen joins the meeting audio as a call in the engine with the session grant, and speak goes through it', async () => {
   const h = harness();
   await h.run('live-browser-start', {});
-  assert.deepEqual(await h.service.execute('live-browser-listen', { runID: 'run-1', agentID: 'agent-1',
-    input: { sessionId: 'b-1', state: 'on', displayName: 'Ada', speakerLabel: 'Meeting participant' }, bindings: {} }),
-  { sessionId: 'b-1', listening: true, speakerLabel: 'Meeting participant' });
-  assert.ok(h.calls.some(call => call[0] === 'createAudio' && /llm-gateway/.test(call[1])));
-  assert.ok(h.calls.some(call => call[0] === 'audio' && /^grant-/.test(call[1])));
-  assert.deepEqual(await h.service.execute('live-browser-speak', { runID: 'run-1', agentID: 'agent-1', input: { sessionId: 'b-1', text: 'Hello' }, bindings: {} }),
-    { sessionId: 'b-1', delivery: 'played' });
+  await assert.rejects(h.run('live-browser-speak', { sessionId: 'b-1', text: 'Hello' }), /No call is joined/);
+  assert.deepEqual(await h.run('live-browser-listen', { sessionId: 'b-1', state: 'on', displayName: 'Ada' }),
+    { sessionId: 'b-1', listening: true, callSessionId: 'call-1' });
+  const options = h.calls.find(call => call[0] === 'callEdge')[1];
+  assert.equal(options.engine.open instanceof Function, true);
+  assert.deepEqual(options.hello, { mode: 'meeting', conversationId: 'conv-1', browserSessionId: 'b-1', sessionGrant: options.hello.sessionGrant,
+    tenantId: '7', agentId: 'agent-1', displayName: 'Ada' });
+  assert.match(options.hello.sessionGrant, /^grant-/);
+  assert.ok(options.capture && options.playback && options.hints.start instanceof Function);
+  assert.deepEqual(await h.run('live-browser-listen', { sessionId: 'b-1', state: 'on' }),
+    { sessionId: 'b-1', listening: true, callSessionId: 'call-1' }, 'a second join returns the joined call');
+  assert.equal(h.calls.filter(call => call[0] === 'callEdge').length, 1);
+  assert.deepEqual(await h.run('live-browser-speak', { sessionId: 'b-1', text: 'Hello' }), { sessionId: 'b-1', delivery: 'played' });
+  assert.deepEqual(h.calls.find(call => call[0] === 'say'), ['say', 'Hello']);
+  assert.deepEqual((await h.control('b-1', { type: 'status' })).audio, { listening: true });
   assert.deepEqual(await h.run('live-browser-listen', { sessionId: 'b-1', state: 'off' }), { sessionId: 'b-1', listening: false });
+  assert.ok(h.calls.some(call => call[0] === 'leave' && call[1] === 'left'));
+  assert.ok(h.calls.some(call => call[0] === 'audio-close'), 'the page audio closes with the call');
   await h.service.closeAll();
 });
 
@@ -414,7 +431,7 @@ test('sessions of other conversations queue while the one browser is in use', as
   const h = harness({ profileWaitMs: 2000 });
   const first = await h.run('live-browser-start', { url: 'https://web.whatsapp.com/' });
   await h.service.execute('live-browser-listen', { runID: 'run-1', agentID: 'agent-1',
-    input: { sessionId: first.sessionId, state: 'on', displayName: 'Ada', speakerLabel: 'Meeting participant' }, bindings: {} });
+    input: { sessionId: first.sessionId, state: 'on', displayName: 'Ada' }, bindings: {} });
   h.conversation.id = 'conv-2';
   let secondDone = false;
   const second = h.run('live-browser-start', { url: 'https://mail.example.com/' }, 'run-2').then(result => { secondDone = true; return result; });
@@ -455,7 +472,7 @@ test('a start that cannot get the profile in time revokes its session and says t
   const h = harness({ profileWaitMs: 30 });
   const first = await h.run('live-browser-start', {});
   await h.service.execute('live-browser-listen', { runID: 'run-1', agentID: 'agent-1',
-    input: { sessionId: first.sessionId, state: 'on', displayName: 'Ada', speakerLabel: 'Meeting participant' }, bindings: {} });
+    input: { sessionId: first.sessionId, state: 'on', displayName: 'Ada' }, bindings: {} });
   h.conversation.id = 'conv-2';
   await assert.rejects(h.run('live-browser-start', {}, 'run-2'), /in use by another task/);
   assert.ok(h.calls.some(call => call[0] === 'revoke' && call[1] === 'b-2'));

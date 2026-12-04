@@ -59,15 +59,45 @@ test('speech plays at the rate of its PCM and a replaced player does not close c
     return child;
   };
   const audio = openAudio(audioCommands(), spawnProcess);
-  await audio.speak(Buffer.alloc(4), 24000);
-  await audio.speak(Buffer.alloc(4), 24000);
+  let ended = 0;
+  audio.capture.start(() => {}, () => { ended++; });
+  await audio.playback.play(Buffer.alloc(4), 24000);
+  await audio.playback.play(Buffer.alloc(4), 24000);
   assert.equal(spawned.length, 2);
   assert.ok(spawned[1].args.includes('--rate=24000'));
-  await audio.speak(Buffer.alloc(4), 16000);
+  await audio.playback.play(Buffer.alloc(4), 16000);
   assert.equal(spawned.length, 3);
   assert.ok(spawned[1].killed && spawned[2].args.includes('--rate=16000'));
   assert.equal(spawned[0].killed, false, 'capture keeps running');
   spawned[2].emit('exit');
   assert.equal(spawned[0].killed, true, 'the current player ending closes the audio');
-  await assert.rejects(audio.speak(Buffer.alloc(4), 16000), /closed/);
+  assert.equal(ended, 1, 'capture reports its end');
+  await assert.rejects(audio.playback.play(Buffer.alloc(4), 16000), /closed/);
+});
+
+test('stopping playback drops buffered speech at once and keeps capture open', async () => {
+  const spawned = [];
+  const spawnProcess = (command, args) => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stdin: new PassThrough({ highWaterMark: 4 }), args, killed: false,
+      kill() { this.killed = true; this.emit('exit'); } });
+    spawned.push(child);
+    return child;
+  };
+  const audio = openAudio(audioCommands(), spawnProcess);
+  const heard = [];
+  audio.capture.start(pcm => heard.push(pcm.length), () => assert.fail('capture must stay open'));
+  // A write the player cannot take yet is pending until the stop.
+  const pending = audio.playback.play(Buffer.alloc(64), 24000);
+  audio.playback.stop();
+  await pending;
+  assert.ok(spawned[1].killed && spawned[1].stdin.destroyed);
+  assert.equal(spawned[0].killed, false);
+  spawned[0].stdout.write(Buffer.alloc(8));
+  assert.deepEqual(heard, [8]);
+  audio.capture.stop();
+  spawned[0].stdout.write(Buffer.alloc(8));
+  assert.deepEqual(heard, [8], 'a stopped capture delivers nothing');
+  await audio.playback.play(Buffer.alloc(2), 24000);
+  assert.equal(spawned.length, 3, 'the next reply starts a new player');
+  audio.close();
 });

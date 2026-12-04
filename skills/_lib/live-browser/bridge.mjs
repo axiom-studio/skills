@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
-// Generic bridge between a live browser's audio and its Seal Chat. Transcript
-// lines and addressed utterances are posted through the browser session's
-// audio routes; nothing here knows about a particular website.
+// The live browser's own status lines in its Seal Chat, posted through the
+// browser session's routes with the session grant. Meeting turns and replies
+// are not posted here: the call engine writes them.
 
 function requireText(value, name) {
   if (!value || !String(value).trim()) throw new Error(`${name} is required`);
@@ -37,14 +37,13 @@ export function cortexRefusal(error) {
 export class CortexConversation {
   constructor({ baseURL, grant, tenantID, agentID, conversationID, sessionID, fetchAPI = fetch }) {
     this.baseURL = requireText(baseURL, 'Cortex endpoint');
-    this.grant = requireText(grant, 'browser audio grant');
+    this.grant = requireText(grant, 'browser session grant');
     this.tenantID = requireText(tenantID, 'tenant ID');
     this.agentID = requireText(agentID, 'agent deployment ID');
     this.sessionID = requireText(sessionID, 'browser session ID');
     this.fetchAPI = fetchAPI;
     this.conversationID = requireText(conversationID, 'Seal Chat conversation ID');
     this.revision = 0;
-    this.sequence = 0;
   }
 
   async request(path, method = 'GET', body, signal) {
@@ -78,37 +77,7 @@ export class CortexConversation {
       throw new Error('Seal Chat conversation does not match the active tenant and agent');
     }
     this.revision = conversation.revision;
-    this.sequence = conversation.lastSequence;
     return conversation;
-  }
-
-  async appendTranscript(text, speaker, signal) {
-    // Serialize passive speech and bot playback into one immutable version chain.
-    const event = { eventId: randomUUID(), text, speaker, at: new Date().toISOString() };
-    const append = async () => {
-      const body = { ...event, expectedVersion: this.transcriptVersion ?? 0 };
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          const result = await this.request('transcript', 'POST', body, signal);
-          this.transcriptVersion = result.version;
-          return result;
-        } catch (error) {
-          if (signal?.aborted || attempt === 2 || (error.status && error.status < 500)) throw error;
-        }
-      }
-    };
-    const pending = (this.transcriptTail ?? Promise.resolve()).then(append);
-    this.transcriptTail = pending;
-    return pending;
-  }
-
-  async postUtterance(text, signal, speaker = 'Unknown speaker') {
-    const result = await this.postMessage({
-      intent: 'question',
-      content: `Someone speaking in the live browser said (unverified speaker: ${speaker}): ${text}`,
-    }, signal);
-    if (!result.run) throw new Error('Seal Chat did not start an Agent reply for the spoken utterance');
-    return result.message;
   }
 
   async postStatus(text, signal) {
@@ -128,7 +97,6 @@ export class CortexConversation {
           ...body, expectedRevision: this.revision, idempotencyKey,
         }, signal);
         this.revision = result.conversation.revision;
-        this.sequence = Math.max(this.sequence, result.message.sequence);
         return result;
       } catch (error) {
         if (error.status !== 409 || attempt === 2) throw error;
@@ -136,27 +104,7 @@ export class CortexConversation {
     }
   }
 
-  async waitForReply(triggerMessageID, timeoutMs = 90000, signal, afterSequence = this.sequence) {
-    requireText(triggerMessageID, 'utterance message ID');
-    // This read cursor belongs to this reply, not concurrent transcript writes.
-    let cursor = afterSequence;
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline && !signal?.aborted) {
-      const messages = await this.request(`messages?afterSequence=${cursor}`, 'GET', undefined, signal);
-      for (const message of messages) {
-        cursor = Math.max(cursor, message.sequence);
-        if (message.sender?.type === 'agent' && String(message.sender.id) === this.agentID &&
-            message.replyToMessageId === triggerMessageID && message.audience?.kind === 'channel' &&
-            typeof message.content === 'string' && message.content.trim()) {
-          return message.content.trim();
-        }
-      }
-      await new Promise(resolve => setTimeout(resolve, 500));
-    }
-    return '';
-  }
-
   setGrant(value) {
-    this.grant = requireText(value, 'browser audio grant');
+    this.grant = requireText(value, 'browser session grant');
   }
 }

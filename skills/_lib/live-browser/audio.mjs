@@ -2,8 +2,8 @@ import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 
-// Page audio is captured at this rate and sent to the transcription socket as
-// pcm_16000. Speech is played at the rate the speech socket returns (see
+// Page audio is captured at this rate and sent to the call engine as its mic
+// audio. Speech is played at the rate the engine's session sends (see
 // openAudio), and PulseAudio resamples it into the microphone sink.
 export const SAMPLE_RATE = 16000;
 const NAME = /^[a-z][a-z0-9_]{0,62}$/;
@@ -54,16 +54,22 @@ export async function createAudioRoute(id, { run = promisify(execFile) } = {}) {
   return { ...names, sink: names.captureSink, source: names.microphoneSource, commands, close };
 }
 
+// One browser's audio as the call edge's two audio ports (call-edge.mjs):
+// capture is the page audio at SAMPLE_RATE, playback the agent microphone.
 // The playback process is started for the sample rate of the PCM it is given
 // and replaced when that rate changes, so speech is never resampled here.
+// playback.stop() drops everything buffered by killing the player: that is
+// how a barge-in silences the agent at once.
 export function openAudio(commands = audioCommands(), spawnProcess = spawn) {
   const capture = spawnProcess(...commands.capture, { stdio: ['ignore', 'pipe', 'ignore'] });
-  let playback, playbackRate, closed = false;
+  let playback, playbackRate, listener, closed = false;
+  const ended = new Set();
   const stopPlayback = () => {
     const child = playback;
     if (!child) return;
     playback = undefined;
-    child.stdin.end();
+    // Destroy, not end: the bytes still queued for the player are dropped.
+    child.stdin.destroy();
     child.kill('SIGTERM');
   };
   const close = () => {
@@ -71,27 +77,47 @@ export function openAudio(commands = audioCommands(), spawnProcess = spawn) {
     closed = true;
     capture.kill('SIGTERM');
     stopPlayback();
+    for (const onEnd of ended) onEnd();
+    ended.clear();
   };
   capture.once('error', close);
   capture.once('exit', close);
   const startPlayback = rate => {
     const child = spawnProcess(...commands.playback(rate), { stdio: ['pipe', 'ignore', 'ignore'] });
     // Only the current player ending unexpectedly closes the audio; a player
-    // replaced for another rate is stopped on purpose.
-    const ended = () => { if (playback === child) close(); };
-    child.once('error', ended);
-    child.once('exit', ended);
-    child.stdin.on('error', ended);
+    // replaced for another rate or stopped for a barge-in ends on purpose.
+    const failed = () => { if (playback === child) close(); };
+    child.once('error', failed);
+    child.once('exit', failed);
+    child.stdin.on('error', failed);
     playback = child;
     playbackRate = rate;
   };
   return {
-    input: capture.stdout,
-    async speak(pcm, rate) {
-      if (closed) throw new Error('browser audio is closed');
-      if (!Buffer.isBuffer(pcm) || pcm.length % 2 !== 0) throw new Error('speech must be 16-bit PCM');
-      if (!playback || playbackRate !== rate) { stopPlayback(); startPlayback(rate); }
-      if (!playback.stdin.write(pcm)) await once(playback.stdin, 'drain');
+    capture: {
+      start(onAudio, onEnd) {
+        if (closed) { onEnd(); return; }
+        if (listener) throw new Error('page audio capture already started');
+        listener = onAudio;
+        capture.stdout.on('data', listener);
+        ended.add(onEnd);
+      },
+      stop() {
+        if (listener) capture.stdout.off('data', listener);
+        listener = undefined;
+        ended.clear();
+      },
+    },
+    playback: {
+      async play(pcm, rate) {
+        if (closed) throw new Error('browser audio is closed');
+        if (!Buffer.isBuffer(pcm) || pcm.length % 2 !== 0) throw new Error('speech must be 16-bit PCM');
+        if (!playback || playbackRate !== rate) { stopPlayback(); startPlayback(rate); }
+        const { stdin } = playback;
+        // A player stopped while this write waits closes its input instead of draining it.
+        if (!stdin.write(pcm)) await Promise.race([once(stdin, 'drain'), once(stdin, 'close')]).catch(() => {});
+      },
+      stop: stopPlayback,
     },
     close,
   };

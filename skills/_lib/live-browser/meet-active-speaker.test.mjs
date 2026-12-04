@@ -8,7 +8,6 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
-import { attributeSpeaker } from './attention.mjs';
 import { MEET_SELECTORS, MeetActiveSpeakerSource, readMeetSpeakers } from './meet-active-speaker.mjs';
 
 function chromiumPath() {
@@ -60,18 +59,4 @@ test('a Meet build that renamed the speaking classes reads as nobody, never some
   await page.setContent(fixture);
   const stale = { ...MEET_SELECTORS, speaking: ['.renamedGlow'] };
   assert.deepEqual(await page.evaluate(readMeetSpeakers, stale), []);
-});
-
-test('samples feed attribution: one speaker names the turn, overlap stays unknown', () => {
-  const samples = [
-    { at: 0, speakers: ['Ada Lovelace'] },
-    { at: 250, speakers: [] },
-    { at: 500, speakers: ['Ada Lovelace'] },
-    { at: 750, speakers: ['Ada Lovelace', 'Grace Hopper'] },
-    { at: 1000, speakers: ['Grace Hopper'] },
-  ];
-  assert.equal(attributeSpeaker(samples, 0, 500), 'Ada Lovelace');
-  assert.equal(attributeSpeaker(samples, 0, 1000), 'Unknown speaker');
-  assert.equal(attributeSpeaker(samples, 1000, 1200), 'Grace Hopper');
-  assert.equal(attributeSpeaker(samples, 250, 250), 'Unknown speaker');
 });
