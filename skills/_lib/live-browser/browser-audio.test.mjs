@@ -50,7 +50,10 @@ function fixture({ failGrant = false } = {}) {
   const conversation = {
     attach: async () => ({}),
     appendTranscript: async (text, speaker) => { transcript.push([speaker, text]); return { version: transcript.length }; },
-    postUtterance: async (text, _signal, speaker) => { utterances.push([speaker, text]); return { id: `m-${utterances.length}`, sequence: 10 }; },
+    postUtterance: async (text, _signal, speaker) => {
+      if (utterances.refuse) throw utterances.refuse;
+      utterances.push([speaker, text]); return { id: `m-${utterances.length}`, sequence: 10 };
+    },
     postStatus: async text => { statuses.push(text); },
     request: async () => [{ sequence: 11, replyToMessageId: 'm-1', sender: { type: 'agent', id: 'agent-1' }, audience: { kind: 'channel' }, content: 'Here is the answer.' }],
   };
@@ -138,5 +141,21 @@ test('a transcription refusal stops listening with a status in chat', async () =
   await settle(() => f.statuses.length === 1);
   assert.equal(f.audio.listening, false);
   assert.match(f.statuses[0], /out of credits/);
+  f.audio.close();
+});
+
+test('a refused utterance stops listening and reports the Cortex status and reason', async t => {
+  const f = fixture();
+  const warnings = [];
+  t.mock.method(console, 'warn', line => warnings.push(JSON.parse(line)));
+  const refusal = Object.assign(new Error('Cortex refused POST messages: HTTP 400: invalid conversation'), { status: 400, detail: 'invalid conversation' });
+  await f.audio.listen({ speakerLabel: 'Meeting participant' });
+  f.utterances.refuse = refusal;
+  transcriber().receive({ message_type: 'committed_transcript', text: 'Ada, can you hear me?' });
+  await settle(() => f.statuses.length === 1);
+  assert.equal(f.audio.listening, false);
+  assert.match(f.statuses[0], /Seal Chat refused the post \(HTTP 400: invalid conversation\)\.$/);
+  assert.deepEqual(warnings.find(value => value.event === 'browser_voice_pipeline_failed'),
+    { event: 'browser_voice_pipeline_failed', stage: 'transcript_post', refusal: 'HTTP 400: invalid conversation' });
   f.audio.close();
 });

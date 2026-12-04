@@ -61,3 +61,15 @@ test('aborted sessions do not post queued lines', async () => {
   await queue.drain();
   assert.equal(queue.pendingBytes, 0);
 });
+
+test('a failed post reports its stage with the error that caused it', async () => {
+  const refusal = Object.assign(new Error('Cortex refused'), { status: 400 });
+  const reported = [];
+  const queue = new TranscriptQueue({ signal: new AbortController().signal,
+    postUtterance: async () => { throw refusal; }, reply: () => assert.fail('must not reply'),
+    onError: (stage, error) => { reported.push([stage, error]); } });
+  queue.enqueue('Assistant, can you hear me?');
+  await queue.drain();
+  await Promise.resolve();
+  assert.deepEqual(reported, [['transcript_post', refusal]]);
+});

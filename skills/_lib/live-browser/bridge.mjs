@@ -15,6 +15,25 @@ function endpoint(base, path) {
   return new URL(path, url.href.endsWith('/') ? url.href : `${url.href}/`).toString();
 }
 
+const REFUSAL_DETAIL_LIMIT = 200;
+
+// Cortex answers a refusal with {"error": "..."}: its own short reason, never
+// the request body or a grant. Kept to one bounded line for logs and status.
+async function refusalDetail(response) {
+  try {
+    const body = await response.json();
+    if (typeof body?.error !== 'string') return '';
+    return body.error.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, REFUSAL_DETAIL_LIMIT);
+  } catch { return ''; }
+}
+
+// The HTTP status and Cortex's reason when Cortex refused a request; '' for
+// any other failure, whose message may hold text that must not be reported.
+export function cortexRefusal(error) {
+  if (!Number.isInteger(error?.status)) return '';
+  return `HTTP ${error.status}${error.detail ? `: ${error.detail}` : ''}`;
+}
+
 export class CortexConversation {
   constructor({ baseURL, grant, tenantID, agentID, conversationID, sessionID, fetchAPI = fetch }) {
     this.baseURL = requireText(baseURL, 'Cortex endpoint');
@@ -40,8 +59,10 @@ export class CortexConversation {
       signal,
     });
     if (!response.ok) {
-      const error = new Error(`Cortex returned HTTP ${response.status}`);
+      const detail = await refusalDetail(response);
+      const error = new Error(`Cortex refused ${method} ${path.split('?')[0]}: HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
       error.status = response.status;
+      error.detail = detail;
       throw error;
     }
     const envelope = await response.json();
