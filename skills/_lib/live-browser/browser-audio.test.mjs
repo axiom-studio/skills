@@ -21,7 +21,7 @@ function fixture({ failGrant = false } = {}) {
     requests.push([parsed.pathname, options.headers.Authorization]);
     if (parsed.pathname.endsWith('/models')) {
       const speech = parsed.searchParams.get('surface') === 'audio.speech';
-      return { ok: true, json: async () => ({ data: [{ id: speech ? 'tts' : 'stt', model_ref: speech ? 'openai/tts' : 'openai/whisper',
+      return { ok: true, json: async () => ({ data: [{ id: speech ? 'openai/tts' : 'openai/whisper', model_ref: speech ? '~b3BlbmFpL3R0cw' : '~b3BlbmFpL3doaXNwZXI',
         surfaces: [speech ? 'audio.speech' : 'audio.transcriptions'], supported_voices: speech ? ['alloy'] : [] }], links: {} }) };
     }
     if (parsed.pathname.endsWith('/audio/transcriptions')) return { ok: true, json: async () => ({ text: 'Ada, can you summarise?' }) };
