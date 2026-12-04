@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- A static stand-in for a Google Meet call: participant tiles shaped like
+     Meet's (data-participant-id tiles, notranslate name labels, obfuscated
+     classes on the speaking glow and audio-level bars). Not fetched from Meet. -->
+<html lang="en">
+<head><meta charset="utf-8"><title>Meet - abc-defg-hij</title></head>
+<body>
+<div jsname="E2KThb" class="T4LgNb">
+  <div class="axUSnc" role="main">
+    <!-- Ada is speaking: glow class on the border and on the audio bars. -->
+    <div class="oZRSLe" jscontroller="J3CtX" data-participant-id="spaces/abc/devices/101" data-requested-participant-id="spaces/abc/devices/101">
+      <div class="koV58 Zi94Db"><video autoplay muted></video></div>
+      <div class="DYfzY cYKTje"><div class="IisKdb Oaajhc"><div class="sCE0Tb"></div><div class="sCE0Tb"></div></div></div>
+      <div class="dwSJ2e"><div class="jKwXVe"><span class="notranslate" jsname="YEtHCd">Ada Lovelace</span></div></div>
+    </div>
+    <!-- Grace is not speaking: same structure, quiet classes only. -->
+    <div class="oZRSLe" jscontroller="J3CtX" data-participant-id="spaces/abc/devices/102">
+      <div class="koV58 Zi94Db"><video autoplay muted></video></div>
+      <div class="DYfzY cYKTje"><div class="IisKdb gjg47c"><div class="sCE0Tb"></div></div></div>
+      <div class="dwSJ2e"><div class="jKwXVe"><span class="notranslate">Grace Hopper</span></div></div>
+    </div>
+    <!-- The agent's own tile, glowing while the agent talks. -->
+    <div class="oZRSLe" jscontroller="J3CtX" data-participant-id="spaces/abc/devices/103">
+      <div class="DYfzY cYKTje"><div class="IisKdb HX2H7"></div></div>
+      <div class="dwSJ2e"><div class="jKwXVe" data-self-name="You"><span class="notranslate">Finn</span></div></div>
+    </div>
+    <!-- Name label not rendered yet: Meet's placeholder, speaking. -->
+    <div class="oZRSLe" jscontroller="J3CtX" data-participant-id="spaces/abc/devices/104">
+      <div class="DYfzY cYKTje"><div class="IisKdb wEsLMd"></div></div>
+      <div class="dwSJ2e"><span class="notranslate">Google Participant (spaces/abc/devices/104)</span></div>
+    </div>
+  </div>
+  <!-- Spotlight copy of Ada's tile (same participant id). -->
+  <div class="spotlight">
+    <div class="oZRSLe" data-participant-id="spaces/abc/devices/101">
+      <div class="DYfzY"><div class="OgVli"></div></div>
+      <span class="notranslate">Ada Lovelace</span>
+    </div>
+  </div>
+  <!-- Controls: never read, but must not confuse the reader. -->
+  <div role="region" aria-label="Call controls">
+    <button aria-label="Turn off microphone (ctrl + d)" data-is-muted="false"><span class="Oaajhc"></span></button>
+  </div>
+</div>
+</body>
+</html>

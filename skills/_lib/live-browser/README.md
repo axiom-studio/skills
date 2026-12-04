@@ -20,6 +20,7 @@ in their `.npmrc`, and their Dockerfile copies it to the same relative path
 | `browser-profile.mjs` | The owner's Camoufox profile in the runtime's slot (`/tmp/profile`, restored and saved by the browser pool): exclusive FIFO lease (one browser per profile), visited top-level sites (eTLD+1) for the saved sign-ins list, status and forget. |
 | `browser-grpc.mjs`, `browser-video-rpc.mjs`, `browser-control.proto` | `axiom.browser.v1.BrowserControlService`. |
 | `browser-audio.mjs` and `audio`, `speech-gateway`, `transcript-queue`, `attention`, `reply-inbox`, `bridge`, `speech-playback`, `voice-latency`, `voice-failure` | Listen (page audio at 16 kHz → the gateway's realtime transcription socket → committed lines in the transcript and addressed utterances) and speak (the gateway's realtime speech socket → PCM at its own rate → virtual microphone), as the HelloSeal voice call does, with the call's voice profile and session-bound grants from Cortex. |
+| `active-speaker`, `meet-active-speaker`, `speaker-sampler` | Who the meeting page shows as speaking: `activeSpeakerSourceFor(url)` picks the site's reader by origin (Google Meet only), and `start(page)` yields `{at, speakers[]}` every 250 ms for the call engine's speaker frames. Meet's DOM assumptions live in one table, `MEET_SELECTORS`. |
 
 Never log page content, typed input, cookies, storage values, tokens, keys or
 audio. Errors crossing a module boundary are fixed strings.
