@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,9 +11,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/axiom-studio/skills/internal/filepayload"
 )
 
-const maximumSlackFileBytes = 3 << 20
+// maximumDeliveryFiles is the most files one reply shares in one post.
+const maximumDeliveryFiles = 8
 
 type conversationFile struct {
 	ID        string `json:"id"`
@@ -23,12 +24,11 @@ type conversationFile struct {
 	MediaType string `json:"mediaType,omitempty"`
 	SizeBytes int64  `json:"sizeBytes"`
 }
-type conversationFileContent struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	MediaType string `json:"mediaType,omitempty"`
-	Data      []byte `json:"data,omitempty"`
-	Status    string `json:"status,omitempty"`
+// deliveryFile is one file a reply shares, by the artifact it is. Its bytes
+// are read only through filepayload.Open.
+type deliveryFile struct {
+	ID string `json:"id"`
+	filepayload.File
 }
 type slackFile struct {
 	ID         string                                 `json:"id"`
@@ -106,8 +106,8 @@ func (a *slackAdapter) readAttachment(ctx context.Context, token string, envelop
 
 // downloadFile resolves a file with files.info and downloads its private URL
 // with the bot token, only from Slack file hosts. allow may reject the file
-// after lookup and before any download. Status is supplied, unavailable,
-// missing_scope or size_limit; data is set only when supplied.
+// after lookup and before any download. Status is supplied, unavailable or
+// missing_scope; data is set only when supplied.
 func (a *slackAdapter) downloadFile(ctx context.Context, token, fileID string, allow func(slackFile) error) (slackFile, []byte, string, error) {
 	raw, status, _, err := a.slackJSON(ctx, token, http.MethodGet, "/files.info", url.Values{"file": {fileID}}, nil)
 	if err != nil || status == 429 || status >= 500 {
@@ -131,9 +131,6 @@ func (a *slackAdapter) downloadFile(ctx context.Context, token, fileID string, a
 		if err := allow(file); err != nil {
 			return file, nil, "", err
 		}
-	}
-	if file.Size > maximumSlackFileBytes {
-		return file, nil, "size_limit", nil
 	}
 	link := firstNonEmpty(file.PrivateURL, file.PreviewURL)
 	if !a.allowedFileURL(link) {
@@ -163,12 +160,9 @@ func (a *slackAdapter) downloadFile(ctx context.Context, token, fileID string, a
 	if download.StatusCode != http.StatusOK {
 		return file, nil, "unavailable", nil
 	}
-	data, err := io.ReadAll(io.LimitReader(download.Body, maximumSlackFileBytes+1))
+	data, err := io.ReadAll(download.Body)
 	if err != nil {
 		return file, nil, "", errors.New("Slack file download interrupted")
-	}
-	if len(data) > maximumSlackFileBytes {
-		return file, nil, "size_limit", nil
 	}
 	if len(data) == 0 {
 		return file, nil, "unavailable", nil
@@ -212,13 +206,18 @@ func uploadCheckpoint(envelope *adapterEnvelope) (slackUploadCheckpoint, error) 
 		}
 		for i, file := range checkpoint.Files {
 			source := envelope.Attachments[i]
-			if file.ArtifactID != source.ID || file.Digest != fmt.Sprintf("%x", sha256.Sum256(source.Data)) || file.Title != source.Name || file.FileID == "" {
+			if file.ArtifactID != source.ID || file.Digest != checkpointDigest(source) || file.Title != source.Name || file.FileID == "" {
 				return checkpoint, errors.New("Slack upload checkpoint drifted")
 			}
 		}
 	}
 	return checkpoint, nil
 }
+// checkpointDigest is the hex SHA-256 a checkpoint records for file.
+func checkpointDigest(file deliveryFile) string {
+	return strings.TrimPrefix(file.Digest, "sha256:")
+}
+
 func fileRetry(checkpoint slackUploadCheckpoint, code string) map[string]interface{} {
 	result := retryDelivery(code, "Slack file delivery is pending.", time.Second)
 	result["progress"] = map[string]interface{}{"slackFiles": checkpoint}
@@ -248,30 +247,30 @@ func (a *slackAdapter) lookupFileDelivery(ctx context.Context, token string, env
 	return map[string]interface{}{"status": "found", "providerMessageId": receipt}, nil
 }
 func (a *slackAdapter) deliverFiles(ctx context.Context, token string, envelope *adapterEnvelope) (map[string]interface{}, error) {
-	if len(envelope.Attachments) > 8 {
-		return failedDelivery("size_limit", "Too many files for Slack."), nil
+	if len(envelope.Attachments) > maximumDeliveryFiles {
+		return failedDelivery("too_many_files", fmt.Sprintf("Slack shares at most %d files in one reply.", maximumDeliveryFiles)), nil
 	}
 	checkpoint, err := uploadCheckpoint(envelope)
 	if err != nil {
 		return nil, err
 	}
-	size := 0
 	for _, file := range envelope.Attachments {
-		size += len(file.Data)
-		if file.ID == "" || file.Name == "" || len(file.Data) == 0 || size > maximumSlackFileBytes {
-			return failedDelivery("size_limit", "Slack attachments exceed the supported size."), nil
+		if file.ID == "" || file.Name == "" {
+			return failedDelivery("invalid_file", "A reply file has no id or name."), nil
 		}
 	}
 	if len(checkpoint.Files) < len(envelope.Attachments) {
 		for _, file := range envelope.Attachments[len(checkpoint.Files):] {
-			fileID, failure := a.uploadFileExternal(ctx, token, file.Name, file.Data)
+			fileID, failure := a.uploadDeliveryFile(ctx, token, file)
 			if failure != nil && failure.Retry {
-				return fileRetry(checkpoint, failure.Code), nil
+				result := fileRetry(checkpoint, failure.Code)
+				result["summary"] = failure.Summary
+				return result, nil
 			}
 			if failure != nil {
 				return failedDelivery(failure.Code, failure.Summary), nil
 			}
-			checkpoint.Files = append(checkpoint.Files, slackUploadedFile{ArtifactID: file.ID, Digest: fmt.Sprintf("%x", sha256.Sum256(file.Data)), FileID: fileID, Title: file.Name})
+			checkpoint.Files = append(checkpoint.Files, slackUploadedFile{ArtifactID: file.ID, Digest: checkpointDigest(file), FileID: fileID, Title: file.Name})
 		}
 		// Persist IDs before making any file visible. Retries reuse these uploads.
 		return fileRetry(checkpoint, "file_upload_ready"), nil
@@ -338,11 +337,47 @@ type slackUploadFailure struct {
 	Retry   bool
 }
 
-// uploadFileExternal uploads one file's bytes to Slack without sharing it
-// anywhere yet, and returns its file ID for files.completeUploadExternal.
-func (a *slackAdapter) uploadFileExternal(ctx context.Context, token, name string, data []byte) (string, *slackUploadFailure) {
+// uploadDeliveryFile streams one reply file, inline or from its link, to
+// Slack with uploadFileExternal. A file that cannot be read says so; one
+// whose bytes do not match fails for good, any other is retried.
+func (a *slackAdapter) uploadDeliveryFile(ctx context.Context, token string, file deliveryFile) (string, *slackUploadFailure) {
+	body, err := filepayload.Open(ctx, file.File)
+	if err != nil {
+		return "", unreadableFile(err)
+	}
+	defer body.Close()
+	return a.uploadFileExternal(ctx, token, file.Name, file.SizeBytes, body)
+}
+
+// unreadableFile is the failure of a file whose bytes could not be read.
+func unreadableFile(err error) *slackUploadFailure {
+	if errors.Is(err, filepayload.ErrIntegrity) {
+		return &slackUploadFailure{Code: "file_integrity", Summary: "A reply file was not sent: " + err.Error() + "."}
+	}
+	return &slackUploadFailure{Code: "file_unavailable", Summary: "A reply file could not be read: " + err.Error() + ".", Retry: true}
+}
+
+// readRecorder keeps the error a request body's read ended with, so a
+// failed upload can tell a file it could not read from Slack failing.
+type readRecorder struct {
+	reader io.Reader
+	err    error
+}
+
+func (r *readRecorder) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
+}
+
+// uploadFileExternal streams one file's size bytes from body to Slack
+// without sharing it anywhere yet, and returns its file ID for
+// files.completeUploadExternal.
+func (a *slackAdapter) uploadFileExternal(ctx context.Context, token, name string, size int64, body io.Reader) (string, *slackUploadFailure) {
 	unavailable := &slackUploadFailure{Code: "slack_unavailable", Summary: "Slack file upload is temporarily unavailable.", Retry: true}
-	raw, status, _, err := a.slackJSON(ctx, token, http.MethodPost, "/files.getUploadURLExternal", nil, url.Values{"filename": {name}, "length": {strconv.Itoa(len(data))}})
+	raw, status, _, err := a.slackJSON(ctx, token, http.MethodPost, "/files.getUploadURLExternal", nil, url.Values{"filename": {name}, "length": {strconv.FormatInt(size, 10)}})
 	var response slackFileResponse
 	if err != nil || status == 429 || status >= 500 {
 		return "", unavailable
@@ -362,11 +397,19 @@ func (a *slackAdapter) uploadFileExternal(ctx context.Context, token, name strin
 	if !a.allowedFileURL(response.UploadURL) || response.FileID == "" {
 		return "", &slackUploadFailure{Code: "invalid_response", Summary: "Slack returned an invalid file upload target."}
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, response.UploadURL, bytes.NewReader(data))
+	recorder := &readRecorder{reader: body}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, response.UploadURL, recorder)
+	req.ContentLength = size
 	req.Header.Set("Content-Type", "application/octet-stream")
 	client := *a.client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	uploaded, err := client.Do(req)
+	if recorder.err != nil {
+		if uploaded != nil {
+			uploaded.Body.Close()
+		}
+		return "", unreadableFile(recorder.err)
+	}
 	if err != nil {
 		return "", unavailable
 	}

@@ -121,7 +121,7 @@ func clearSlackAdapterConfig(config map[string]interface{}, credentials ...strin
 }
 
 type adapterEnvelope struct {
-	Attachments []conversationFileContent    `json:"attachments,omitempty"`
+	Attachments []deliveryFile               `json:"attachments,omitempty"`
 	Visuals     []conversationVisual         `json:"visuals,omitempty"`
 	Attachment  *conversationFile            `json:"attachment,omitempty"`
 	Operation   string                       `json:"operation"`

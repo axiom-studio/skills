@@ -251,8 +251,8 @@ definition:
                         format: data-url
                         type: string
                     status:
-                        description: supplied = the image is attached for you to see; not_an_image, unsupported_image (GIF), size_limit (over 3 MiB) and unavailable mean it was not read
-                        enum: [not_an_image, size_limit, supplied, unavailable, unsupported_image]
+                        description: supplied = the image is attached for you to see; not_an_image, unsupported_image (GIF) and unavailable mean it was not read
+                        enum: [not_an_image, supplied, unavailable, unsupported_image]
                         type: string
                     success:
                         const: true

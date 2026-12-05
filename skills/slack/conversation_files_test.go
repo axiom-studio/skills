@@ -1,13 +1,17 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/axiom-studio/skills/internal/filepayload"
 )
 
 func TestSlackFileOnlyIngressKeepsOriginWithoutPrivateURLs(t *testing.T) {
@@ -112,7 +116,7 @@ func TestSlackUploadsCheckpointBeforeShareAndRecoversLostAcknowledgement(t *test
 	}))
 	defer server.Close()
 	adapter := newSlackAdapter("", server.URL, server.Client())
-	envelope := &adapterEnvelope{Endpoint: &conversationEndpoint{Address: "C-origin"}, Delivery: &conversationDelivery{ID: "delivery1", Operation: "message.send", ExternalThreadID: "1720000000.1"}, Message: &conversationMessage{Content: "Here's your picture."}, Attachments: []conversationFileContent{{ID: "artifact:1", Name: "picture.png", MediaType: "image/png", Data: []byte("image-bytes")}}}
+	envelope := &adapterEnvelope{Endpoint: &conversationEndpoint{Address: "C-origin"}, Delivery: &conversationDelivery{ID: "delivery1", Operation: "message.send", ExternalThreadID: "1720000000.1"}, Message: &conversationMessage{Content: "Here's your picture."}, Attachments: []deliveryFile{inlineDeliveryFile("artifact:1", "picture.png", "image/png", "image-bytes")}}
 	result, err := adapter.deliverFiles(t.Context(), "bot-secret", envelope)
 	if err != nil || result["outcome"] != "retry" || completed != 0 || uploaded != 1 {
 		t.Fatalf("stage=%#v %v", result, err)
@@ -340,8 +344,14 @@ func TestSlackRateLimitedCompletionReusesPendingUpload(t *testing.T) {
 	}
 }
 
+// inlineDeliveryFile is a reply file sent with its bytes inline.
+func inlineDeliveryFile(id, name, mediaType, data string) deliveryFile {
+	return deliveryFile{ID: id, File: filepayload.File{Name: name, MediaType: mediaType, SizeBytes: int64(len(data)),
+		Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(data))), Data: []byte(data)}}
+}
+
 func slackFileDeliveryTestEnvelope() *adapterEnvelope {
-	return &adapterEnvelope{Endpoint: &conversationEndpoint{Address: "D-origin"}, Delivery: &conversationDelivery{ID: "delivery1", Operation: "message.send", ExternalThreadID: "1720000000.1"}, Message: &conversationMessage{Content: "Here's your **picture**."}, Attachments: []conversationFileContent{{ID: "artifact:1", Name: "picture.png", MediaType: "image/png", Data: []byte("image-bytes")}}}
+	return &adapterEnvelope{Endpoint: &conversationEndpoint{Address: "D-origin"}, Delivery: &conversationDelivery{ID: "delivery1", Operation: "message.send", ExternalThreadID: "1720000000.1"}, Message: &conversationMessage{Content: "Here's your **picture**."}, Attachments: []deliveryFile{inlineDeliveryFile("artifact:1", "picture.png", "image/png", "image-bytes")}}
 }
 
 func persistSlackFileTestProgress(t *testing.T, envelope *adapterEnvelope, result map[string]interface{}) {
@@ -365,7 +375,7 @@ func TestSlackFilePermissionFailuresAreExplicit(t *testing.T) {
 	if err != nil || result["status"] != "missing_scope" {
 		t.Fatalf("read = %#v %v", result, err)
 	}
-	result, err = adapter.deliverFiles(t.Context(), "bot", &adapterEnvelope{Endpoint: &conversationEndpoint{Address: "C1"}, Delivery: &conversationDelivery{ID: "d1"}, Message: &conversationMessage{}, Attachments: []conversationFileContent{{ID: "a1", Name: "file.txt", Data: []byte("hello")}}})
+	result, err = adapter.deliverFiles(t.Context(), "bot", &adapterEnvelope{Endpoint: &conversationEndpoint{Address: "C1"}, Delivery: &conversationDelivery{ID: "d1"}, Message: &conversationMessage{}, Attachments: []deliveryFile{inlineDeliveryFile("a1", "file.txt", "", "hello")}})
 	if err != nil || result["outcome"] != "failed" || result["errorCode"] != "missing_scope" {
 		t.Fatalf("write = %#v %v", result, err)
 	}
@@ -379,7 +389,7 @@ func TestSlackUploadRejectionsPreserveProviderCode(t *testing.T) {
 			}))
 			defer server.Close()
 			adapter := newSlackAdapter("", server.URL, server.Client())
-			result, err := adapter.deliverFiles(t.Context(), "bot", &adapterEnvelope{Endpoint: &conversationEndpoint{Address: "C1"}, Delivery: &conversationDelivery{ID: "d1"}, Message: &conversationMessage{}, Attachments: []conversationFileContent{{ID: "a1", Name: "image.png", Data: []byte("image")}}})
+			result, err := adapter.deliverFiles(t.Context(), "bot", &adapterEnvelope{Endpoint: &conversationEndpoint{Address: "C1"}, Delivery: &conversationDelivery{ID: "d1"}, Message: &conversationMessage{}, Attachments: []deliveryFile{inlineDeliveryFile("a1", "image.png", "", "image")}})
 			outcome := "failed"
 			if code == "ratelimited" {
 				outcome = "retry"
@@ -388,5 +398,55 @@ func TestSlackUploadRejectionsPreserveProviderCode(t *testing.T) {
 				t.Fatalf("upload rejection = %#v %v", result, err)
 			}
 		})
+	}
+}
+
+func TestSlackStreamsALinkedReplyFileToTheUpload(t *testing.T) {
+	body := strings.Repeat("p", 3<<20)
+	var received int
+	var length string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/store/chart.png":
+			io.WriteString(w, body)
+		case "/store/expired":
+			w.WriteHeader(http.StatusForbidden)
+		case "/files.getUploadURLExternal":
+			r.ParseForm()
+			length = r.Form.Get("length")
+			json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "upload_url": "http://" + r.Host + "/upload", "file_id": "F1"})
+		case "/upload":
+			data, _ := io.ReadAll(r.Body)
+			received = len(data)
+		default:
+			t.Errorf("unexpected API %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	adapter := newSlackAdapter("", server.URL, server.Client())
+	linked := func(path string) deliveryFile {
+		return deliveryFile{ID: "artifact:1", File: filepayload.File{Name: "chart.png", MediaType: "image/png", SizeBytes: int64(len(body)),
+			Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body))), URL: server.URL + path}}
+	}
+	envelope := &adapterEnvelope{Endpoint: &conversationEndpoint{Address: "C1"}, Delivery: &conversationDelivery{ID: "d1", Operation: "message.send"}, Message: &conversationMessage{}, Attachments: []deliveryFile{linked("/store/chart.png")}}
+	result, err := adapter.deliverFiles(t.Context(), "bot", envelope)
+	if err != nil || result["errorCode"] != "file_upload_ready" || received != len(body) || length != fmt.Sprint(len(body)) {
+		t.Fatalf("result = %#v, %v, uploaded %d of %d bytes, length %s", result, err, received, len(body), length)
+	}
+
+	envelope.Delivery.Progress = nil
+	envelope.Attachments = []deliveryFile{linked("/store/expired")}
+	result, err = adapter.deliverFiles(t.Context(), "bot", envelope)
+	if err != nil || result["outcome"] != "retry" || result["errorCode"] != "file_unavailable" ||
+		result["summary"] != "A reply file could not be read: chart.png could not be downloaded (HTTP 403)." {
+		t.Fatalf("unreadable link = %#v, %v", result, err)
+	}
+
+	tampered := linked("/store/chart.png")
+	tampered.Digest = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("other")))
+	envelope.Attachments = []deliveryFile{tampered}
+	result, err = adapter.deliverFiles(t.Context(), "bot", envelope)
+	if err != nil || result["outcome"] != "failed" || result["errorCode"] != "file_integrity" {
+		t.Fatalf("tampered link = %#v, %v", result, err)
 	}
 }
