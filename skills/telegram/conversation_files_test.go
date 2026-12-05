@@ -1,12 +1,16 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/axiom-studio/skills/internal/filepayload"
 )
 
 func telegramAttachmentConfig() map[string]interface{} {
@@ -65,10 +69,10 @@ func TestTelegramAttachmentCannotSubstituteFileOrOrigin(t *testing.T) {
 		t.Fatal("provider file substitution accepted")
 	}
 }
-func TestTelegramDownloadLimitsAndUntrustedPaths(t *testing.T) {
+func TestTelegramDownloadReadsLargeFilesAndRefusesUntrustedPaths(t *testing.T) {
+	large := strings.Repeat("x", 5<<20)
 	for _, test := range []struct{ name, response, download, status string }{
-		{"provider size", `{"ok":true,"result":{"file_id":"file1","file_size":2097153,"file_path":"documents/plan.pdf"}}`, "", "size_limit"},
-		{"stream size", `{"ok":true,"result":{"file_id":"file1","file_path":"documents/plan.pdf"}}`, strings.Repeat("x", maximumTelegramFileBytes+1), "size_limit"},
+		{"large file", `{"ok":true,"result":{"file_id":"file1","file_size":5242880,"file_path":"documents/plan.pdf"}}`, large, "supplied"},
 		{"traversal", `{"ok":true,"result":{"file_id":"file1","file_path":"../other"}}`, "", "unavailable"},
 		{"external URL", `{"ok":true,"result":{"file_id":"file1","file_path":"https://evil.test/steal"}}`, "", "unavailable"},
 	} {
@@ -82,24 +86,13 @@ func TestTelegramDownloadLimitsAndUntrustedPaths(t *testing.T) {
 			}))
 			defer server.Close()
 			output, err := newTelegramConversationAdapter(server.URL+"/bot", server.Client()).delivery(t.Context(), telegramAttachmentConfig())
-			if err != nil || output["status"] != test.status || output["data"] != nil {
-				t.Fatal(output, err)
+			if err != nil || output["status"] != test.status {
+				t.Fatal(output["status"], err)
+			}
+			if data, _ := output["data"].([]byte); (test.status == "supplied") != (len(data) == len(large)) {
+				t.Fatalf("data = %d bytes", len(data))
 			}
 		})
-	}
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		t.Error("oversized descriptor reached provider")
-	}))
-	defer server.Close()
-	config := telegramAttachmentConfig()
-	request := config[telegramAdapterEnvelope].(*telegramAdapterRequest)
-	request.Attachment.SizeBytes = maximumTelegramFileBytes + 1
-	request.Event.Attachments[0] = *request.Attachment
-	output, err := newTelegramConversationAdapter(server.URL+"/bot", server.Client()).delivery(t.Context(), config)
-	if err != nil || output["status"] != "size_limit" || requests != 0 {
-		t.Fatal(output, err)
 	}
 }
 func TestTelegramTokenBearingFileRedirectIsRefused(t *testing.T) {
@@ -167,7 +160,7 @@ func TestTelegramArtifactDeliveryReusesSuccessfulPhasesAfterRateLimit(t *testing
 	config := telegramDeliveryConfig("message.send", "")
 	request := config[telegramAdapterEnvelope].(*telegramAdapterRequest)
 	request.Delivery.ExternalThreadID = "topic:77"
-	request.Attachments = []telegramConversationFileContent{{ID: "image", Name: "seal.png", MediaType: "image/png", Data: []byte("png")}, {ID: "pdf", Name: "plan.pdf", MediaType: "application/pdf", Data: []byte("pdf")}}
+	request.Attachments = []telegramDeliveryFile{inlineTelegramFile("image", "seal.png", "image/png", "png"), inlineTelegramFile("pdf", "plan.pdf", "application/pdf", "pdf")}
 	output, err := adapter.delivery(t.Context(), config)
 	if err != nil || output["outcome"] != "retry" || output["retryAfterMs"] != int64(3000) {
 		t.Fatal(output, err)
@@ -189,7 +182,7 @@ func TestTelegramArtifactDeliveryReusesSuccessfulPhasesAfterRateLimit(t *testing
 	if err != nil || output["outcome"] != "delivered" || textCalls != 1 || photoCalls != 1 || documentCalls != 2 {
 		t.Fatal(output, err)
 	}
-	request.Attachments[0].Data = []byte("changed")
+	request.Attachments[0] = inlineTelegramFile("image", "seal.png", "image/png", "changed")
 	output, err = adapter.delivery(t.Context(), config)
 	if err != nil || output["errorCode"] != "checkpoint_conflict" {
 		t.Fatal(output, err)
@@ -202,21 +195,60 @@ func TestTelegramLongTextSplitsWithoutBreakingUnicode(t *testing.T) {
 		t.Fatal(len(chunks))
 	}
 }
-func TestTelegramArtifactRejectsOversizeBeforeSendingText(t *testing.T) {
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests++ }))
+// inlineTelegramFile is a reply file sent with its bytes inline.
+func inlineTelegramFile(id, name, mediaType, data string) telegramDeliveryFile {
+	return telegramDeliveryFile{ID: id, File: filepayload.File{Name: name, MediaType: mediaType, SizeBytes: int64(len(data)),
+		Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(data))), Data: []byte(data)}}
+}
+
+func TestTelegramStreamsALinkedReplyFile(t *testing.T) {
+	body := strings.Repeat("d", 3<<20)
+	var received int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/store/plan.pdf":
+			_, _ = io.WriteString(w, body)
+		case r.URL.Path == "/store/gone":
+			w.WriteHeader(http.StatusNotFound)
+		case strings.HasSuffix(r.URL.Path, "/sendDocument"):
+			file, _, err := r.FormFile("document")
+			if err != nil {
+				t.Error(err)
+			} else {
+				data, _ := io.ReadAll(file)
+				received = len(data)
+			}
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":12,"chat":{"id":99}}}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
 	defer server.Close()
+	adapter := newTelegramConversationAdapter(server.URL+"/bot", server.Client())
+	linked := func(path string) telegramDeliveryFile {
+		return telegramDeliveryFile{ID: "pdf", File: filepayload.File{Name: "plan.pdf", MediaType: "application/pdf", SizeBytes: int64(len(body)),
+			Digest: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body))), URL: server.URL + path}}
+	}
 	config := telegramDeliveryConfig("message.send", "")
 	request := config[telegramAdapterEnvelope].(*telegramAdapterRequest)
-	request.Attachments = []telegramConversationFileContent{{ID: "pdf", Name: "plan.pdf", Data: make([]byte, maximumTelegramFileBytes+1)}}
-	output, err := newTelegramConversationAdapter(server.URL+"/bot", server.Client()).delivery(t.Context(), config)
-	if err != nil || output["outcome"] != "failed" || requests != 0 {
+	request.Message.Content = ""
+	request.Attachments = []telegramDeliveryFile{linked("/store/gone")}
+	output, err := adapter.delivery(t.Context(), config)
+	if err != nil || output["outcome"] != "retry" || output["errorCode"] != "file_unavailable" ||
+		output["summary"] != "A reply file could not be read: plan.pdf could not be downloaded (HTTP 404)." {
 		t.Fatal(output, err)
 	}
+	request.Delivery.Progress = output["progress"].(map[string]interface{})
+	request.Delivery.Attempt = 2
+	request.Attachments = []telegramDeliveryFile{linked("/store/plan.pdf")}
+	output, err = adapter.delivery(t.Context(), config)
+	if err != nil || output["outcome"] != "delivered" || received != len(body) {
+		t.Fatal(output, err, received)
+	}
 }
-func TestTelegramPhotoChoosesLargestVariantWithinHostBudget(t *testing.T) {
-	files := normalizedTelegramFiles(telegramMessage{Photo: []telegramMedia{{FileID: "tiny", Width: 10, Height: 10, FileSize: 100}, {FileID: "readable", Width: 300, Height: 300, FileSize: 1000}, {FileID: "oversized", Width: 1000, Height: 1000, FileSize: maximumTelegramFileBytes + 1}}})
-	if len(files) != 1 || files[0].ID != "readable" {
+func TestTelegramPhotoChoosesLargestVariant(t *testing.T) {
+	files := normalizedTelegramFiles(telegramMessage{Photo: []telegramMedia{{FileID: "tiny", Width: 10, Height: 10, FileSize: 100}, {FileID: "largest", Width: 1000, Height: 1000, FileSize: 5 << 20}, {FileID: "medium", Width: 300, Height: 300, FileSize: 1000}}})
+	if len(files) != 1 || files[0].ID != "largest" {
 		t.Fatal(files)
 	}
 }
