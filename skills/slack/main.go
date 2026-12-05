@@ -208,6 +208,13 @@ func (e *SlackSendMessageExecutor) Execute(ctx context.Context, step *executor.S
 	if text == "" {
 		return nil, fmt.Errorf("message is required")
 	}
+	files, failedFiles, err := sendFilesInput(config)
+	if err != nil {
+		return nil, err
+	}
+	if len(files)+len(failedFiles) > 0 {
+		return sendMessageWithFiles(ctx, token, channel, threadTs, text, files, failedFiles)
+	}
 
 	channelID, err := resolveSlackMessageRecipient(ctx, token, channel)
 	if err != nil {
