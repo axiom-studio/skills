@@ -137,11 +137,12 @@ func TestSlackReadFileMissingScopeAsksForFilesRead(t *testing.T) {
 	}
 }
 
-func TestSlackReadFileReportsSizeLimitWithoutData(t *testing.T) {
-	_, downloads := slackFileServer(t, sharedFile("F1", "image/png", maximumSlackFileBytes+1, "C1"), "")
+func TestSlackReadFileReadsLargeImages(t *testing.T) {
+	content := "\x89PNG" + strings.Repeat("x", 5<<20)
+	slackFileServer(t, sharedFile("F1", "image/png", len(content), "C1"), content)
 	result, err := readSlackFile(t, "C1", "F1")
-	if err != nil || result.Output["status"] != "size_limit" || result.Output["image"] != nil || *downloads != 0 {
-		t.Fatalf("read = %#v, err = %v", result, err)
+	if err != nil || result.Output["status"] != "supplied" || result.Output["image"] == nil {
+		t.Fatalf("status = %v, err = %v", result.Output["status"], err)
 	}
 }
 

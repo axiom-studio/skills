@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -17,8 +18,6 @@ import (
 const (
 	// maximumSendFiles bounds the files one slack-send-message shares in one post.
 	maximumSendFiles = 10
-	// maximumSendFileBytes matches the largest file the host hands a tool.
-	maximumSendFileBytes = executor.MaxFileBytes
 	// sendFileTransferTimeout bounds each Slack request of a send with files,
 	// which includes uploading a file's bytes.
 	sendFileTransferTimeout = 5 * time.Minute
@@ -76,8 +75,6 @@ func sendFilesInput(config map[string]interface{}) ([]sendFile, []failedFile, er
 			failed = append(failed, failedFile{Name: name, Error: "the file's content could not be read: " + err.Error()})
 		case len(data) == 0:
 			failed = append(failed, failedFile{Name: name, Error: "the file is empty"})
-		case int64(len(data)) > maximumSendFileBytes:
-			failed = append(failed, failedFile{Name: name, Error: fmt.Sprintf("the file is larger than %d MB", maximumSendFileBytes>>20)})
 		default:
 			files = append(files, sendFile{Name: name, Data: data})
 		}
@@ -124,7 +121,7 @@ func sendMessageWithFiles(ctx context.Context, token, channel, threadTs, text st
 	}
 	var uploaded []slackUploadedFile
 	for _, file := range files {
-		fileID, failure := adapter.uploadFileExternal(ctx, token, file.Name, file.Data)
+		fileID, failure := adapter.uploadFileExternal(ctx, token, file.Name, int64(len(file.Data)), bytes.NewReader(file.Data))
 		if failure != nil && failure.Code == "missing_scope" {
 			return nil, fmt.Errorf("the Slack app needs the files:write bot scope to send files; add it to the app's bot scopes and reinstall the app once")
 		}

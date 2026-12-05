@@ -103,9 +103,8 @@ those file IDs and returns the image as a data URL in `image`, which the host
 keeps as a chat file (tool-output/<call>/) and shows to the model like any other
 chat image. The file must be shared in that
 exact channel, so the host's channel authority also bounds which files can be
-read. PNG, JPEG and WebP up to 3 MiB are supplied; other files return
-`not_an_image`, GIFs `unsupported_image` and larger files `size_limit`, all
-without downloading. It needs the `files:read` bot scope.
+read. PNG, JPEG and WebP of any size are supplied; other files return
+`not_an_image` and GIFs `unsupported_image`, both without downloading. It needs the `files:read` bot scope.
 
 ## Sending files
 
@@ -136,11 +135,13 @@ requests or pretending that the agent read the file.
 
 The host supplies PNG/JPEG images to vision-capable models and extracts content
 from text/CSV/JSON, XLSX, PDF with a text layer, and DOCX files. Scanned PDFs need
-OCR; unsupported or oversized files are marked unreadable. Each message can have
-up to eight files with at most **3 MiB of file data in total** (the host
-Skill response budget). Extracted text has a separate bounded context budget.
+OCR; unsupported files are marked unreadable. Each message can have up to eight
+files, of any size. Extracted text has a separate bounded context budget.
 
-Canonical reply artifacts upload via `files.getUploadURLExternal`, a binary POST,
+Canonical reply artifacts (up to eight per reply, of any size) arrive inline up
+to 100 MB each and as a short-lived download link above that; the Skill reads
+both only through `internal/filepayload`, which checks size and digest, and
+streams them to Slack via `files.getUploadURLExternal`, a binary POST,
 and `files.completeUploadExternal` into the exact originating channel/thread.
 The upload IDs are checkpointed before sharing; acknowledgement recovery checks
 those same IDs and the original thread before sending again. URLs, credentials
