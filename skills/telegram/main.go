@@ -21,7 +21,7 @@ import (
 
 const (
 	iconTelegram          = "send"
-	telegramSkillVersion  = "1.2.6"
+	telegramSkillVersion  = "1.3.0"
 	telegramCredentialKey = "telegram_bot"
 )
 
