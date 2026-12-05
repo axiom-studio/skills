@@ -450,3 +450,79 @@ func TestSlackStreamsALinkedReplyFileToTheUpload(t *testing.T) {
 		t.Fatalf("tampered link = %#v, %v", result, err)
 	}
 }
+
+func TestSlackSharesAnyNumberOfFilesInThreadBatches(t *testing.T) {
+	var server *httptest.Server
+	nextFile := 0
+	shared := map[string]bool{}
+	var batches [][]string
+	var comments []string
+	failSecondBatch := true
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/files.getUploadURLExternal":
+			nextFile++
+			json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "upload_url": server.URL + "/upload", "file_id": fmt.Sprintf("F%d", nextFile)})
+		case "/upload":
+			io.WriteString(w, "ok")
+		case "/files.info":
+			id := r.URL.Query().Get("file")
+			if !shared[id] {
+				io.WriteString(w, `{"ok":false,"error":"file_not_found"}`)
+				return
+			}
+			shares := map[string]interface{}{"private": map[string]interface{}{"C-origin": []map[string]string{{"ts": "1720000001.1", "thread_ts": "1720000000.1"}}}}
+			json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "file": map[string]interface{}{"id": id, "shares": shares}})
+		case "/files.completeUploadExternal":
+			var body struct {
+				Files   []map[string]string `json:"files"`
+				Thread  string              `json:"thread_ts"`
+				Comment string              `json:"initial_comment"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			if body.Thread != "1720000000.1" {
+				t.Errorf("batch left the thread: %#v", body)
+			}
+			var ids []string
+			for _, file := range body.Files {
+				ids = append(ids, file["id"])
+				shared[file["id"]] = true
+			}
+			batches = append(batches, ids)
+			comments = append(comments, body.Comment)
+			if len(batches) == 2 && failSecondBatch {
+				// Slack shared the batch, but the acknowledgement was lost.
+				failSecondBatch = false
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			io.WriteString(w, `{"ok":true}`)
+		default:
+			t.Errorf("unexpected API %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	adapter := newSlackAdapter("", server.URL, server.Client())
+	envelope := &adapterEnvelope{Endpoint: &conversationEndpoint{Address: "C-origin"}, Delivery: &conversationDelivery{ID: "delivery1", Operation: "message.send", ExternalThreadID: "1720000000.1"}, Message: &conversationMessage{Content: "Here are your icons."}}
+	for i := 1; i <= 23; i++ {
+		envelope.Attachments = append(envelope.Attachments, inlineDeliveryFile(fmt.Sprintf("artifact:%d", i), fmt.Sprintf("icon-%d.png", i), "image/png", fmt.Sprintf("bytes-%d", i)))
+	}
+	var result map[string]interface{}
+	for attempt := 0; attempt < 5 && result["outcome"] != "delivered"; attempt++ {
+		var err error
+		result, err = adapter.deliverFiles(t.Context(), "bot-secret", envelope)
+		if err != nil || result["outcome"] == "failed" {
+			t.Fatalf("attempt %d: %#v %v", attempt, result, err)
+		}
+		persistSlackFileTestProgress(t, envelope, result)
+	}
+	if result["outcome"] != "delivered" {
+		t.Fatalf("not delivered: %#v", result)
+	}
+	if len(batches) != 3 || len(batches[0]) != 10 || len(batches[1]) != 10 || len(batches[2]) != 3 {
+		t.Fatalf("batches = %v", batches)
+	}
+	if comments[0] != "Here are your icons." || comments[1] != "" || comments[2] != "" {
+		t.Fatalf("only the first batch carries the text: %q", comments)
+	}
+}
