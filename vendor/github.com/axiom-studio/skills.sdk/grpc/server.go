@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/axiom-studio/skills.sdk/config"
 	"github.com/axiom-studio/skills.sdk/executor"
 	skillpb "github.com/axiom-studio/skills.sdk/grpc/skillpb"
 	"github.com/axiom-studio/skills.sdk/resolver"
@@ -24,16 +26,67 @@ type SkillServer struct {
 	version   string
 	executors map[string]executor.StepExecutor
 	schemas   map[string]*resolver.NodeSchema
+	config    config.Runtime
 }
 
-// NewSkillServer creates a new skill server
-func NewSkillServer(skillID, version string) *SkillServer {
-	return &SkillServer{
+// Option configures a SkillServer.
+type Option func(*serverOptions)
+
+type serverOptions struct {
+	newConfig func(check any) (config.Runtime, error)
+	check     any
+}
+
+// WithConfig declares the Skill's operator config as the tagged struct T (see
+// package config). The SDK derives the shared field schema from T, reports it
+// over Health, and decodes the config the platform sends with each Execute
+// call for executors to read via config.From.
+func WithConfig[T any](opts ...config.Option) Option {
+	return func(o *serverOptions) {
+		o.newConfig = func(check any) (config.Runtime, error) {
+			var fn func(context.Context, T) config.CheckResult
+			if check != nil {
+				var ok bool
+				if fn, ok = check.(func(context.Context, T) config.CheckResult); !ok {
+					return nil, fmt.Errorf("config: WithConfigCheck takes %T, want func(context.Context, %T) config.CheckResult", check, *new(T))
+				}
+			}
+			return config.NewSpec[T](fn, opts...)
+		}
+	}
+}
+
+// WithConfigCheck declares a check of the Skill's config (for example, that an
+// API key works). The platform runs it through the Health RPC against the
+// config values it sends. T must be the type given to WithConfig.
+func WithConfigCheck[T any](check func(ctx context.Context, cfg T) config.CheckResult) Option {
+	return func(o *serverOptions) { o.check = check }
+}
+
+// NewSkillServer creates a new skill server. It panics on an invalid config
+// declaration, which is a programming error caught at startup.
+func NewSkillServer(skillID, version string, opts ...Option) *SkillServer {
+	var o serverOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	s := &SkillServer{
 		skillID:   skillID,
 		version:   version,
 		executors: make(map[string]executor.StepExecutor),
 		schemas:   make(map[string]*resolver.NodeSchema),
 	}
+	switch {
+	case o.newConfig != nil:
+		rt, err := o.newConfig(o.check)
+		if err != nil {
+			panic(err)
+		}
+		s.config = rt
+	case o.check != nil:
+		panic("config: WithConfigCheck requires WithConfig")
+	}
+	return s
 }
 
 // RegisterExecutor registers an executor for a node type.
@@ -66,11 +119,11 @@ func (s *SkillServer) Execute(ctx context.Context, req *skillpb.ExecuteRequest) 
 	}
 
 	// Deserialize config and input
-	config := make(map[string]interface{})
+	stepConfig := make(map[string]interface{})
 	for k, v := range req.Config {
 		var val interface{}
 		if err := json.Unmarshal(v, &val); err == nil {
-			config[k] = val
+			stepConfig[k] = val
 		}
 	}
 
@@ -95,7 +148,7 @@ func (s *SkillServer) Execute(ctx context.Context, req *skillpb.ExecuteRequest) 
 	step := &executor.StepDefinition{
 		Id:     req.NodeId,
 		Type:   req.NodeType,
-		Config: config,
+		Config: stepConfig,
 	}
 
 	// Create resolver using the shared implementation
@@ -108,6 +161,24 @@ func (s *SkillServer) Execute(ctx context.Context, req *skillpb.ExecuteRequest) 
 		Run:       runContext,
 		Self:      selfContext,
 	})
+
+	// Operator config comes only from the execution context, which the
+	// platform resolves for the call's authenticated tenant; never from
+	// action arguments or variables.
+	if s.config != nil {
+		ec := req.GetContext()
+		bound, err := s.config.Bind(ctx, config.Call{
+			TenantID: ec.GetTenantId(),
+			Version:  ec.GetConfigVersion(),
+			Values:   ec.GetConfig(),
+		})
+		if err != nil {
+			return &skillpb.ExecuteResponse{
+				Error: &skillpb.Error{Message: err.Error(), Type: "config"},
+			}, nil
+		}
+		ctx = bound
+	}
 
 	// Execute
 	result, err := exec.Execute(ctx, step, res)
@@ -187,11 +258,30 @@ func (s *SkillServer) GetNodeSchema(ctx context.Context, req *skillpb.GetNodeSch
 
 // Health implements skillpb.SkillServer
 func (s *SkillServer) Health(ctx context.Context, req *skillpb.HealthRequest) (*skillpb.HealthResponse, error) {
-	return &skillpb.HealthResponse{
+	resp := &skillpb.HealthResponse{
 		Healthy: true,
 		SkillId: s.skillID,
 		Version: s.version,
-	}, nil
+	}
+	if s.config == nil {
+		return resp, nil
+	}
+	resp.Config = &skillpb.ConfigStatus{
+		Schema:         s.config.Schema().JSON(),
+		HasConfigCheck: s.config.HasCheck(),
+	}
+	if req.GetConfigCheck() {
+		if result, ok := s.config.Check(ctx, req.GetConfigValues()); ok {
+			check := &skillpb.ConfigCheckResult{Status: string(result.Status)}
+			for _, c := range result.Checks {
+				check.Checks = append(check.Checks, &skillpb.ConfigCheck{
+					Id: c.ID, Label: c.Label, Status: string(c.Status), Detail: c.Detail,
+				})
+			}
+			resp.Config.ConfigCheck = check
+		}
+	}
+	return resp, nil
 }
 
 // Serve starts the Skill's gRPC endpoint. Discovery and lifecycle ownership
@@ -202,7 +292,8 @@ func (s *SkillServer) Serve(port string) error {
 		return fmt.Errorf("failed to listen: %w", err)
 	}
 
-	grpcServer := grpc.NewServer()
+	// File sizes are intentionally not limited; gRPC's own ceiling is the only cap.
+	grpcServer := grpc.NewServer(grpc.MaxRecvMsgSize(math.MaxInt32), grpc.MaxSendMsgSize(math.MaxInt32))
 	skillpb.RegisterSkillServiceServer(grpcServer, s)
 
 	// Handle graceful shutdown
