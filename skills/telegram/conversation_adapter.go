@@ -90,7 +90,7 @@ type telegramAdapterRequest struct {
 	Message     *telegramConversationMessage      `json:"message,omitempty"`
 	Event       *telegramNormalizedEvent          `json:"event,omitempty"`
 	Attachment  *telegramConversationFile         `json:"attachment,omitempty"`
-	Attachments []telegramConversationFileContent `json:"attachments,omitempty"`
+	Attachments []telegramDeliveryFile `json:"attachments,omitempty"`
 }
 type telegramConversationEndpoint struct {
 	ID               string                 `json:"id"`

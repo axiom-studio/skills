@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	"github.com/axiom-studio/skills/internal/filepayload"
 )
 
 // Thread/topic IDs are opaque to the host. Keep provider topics distinct from
@@ -108,6 +111,31 @@ func telegramDeliveryResponse(response TelegramResponse, status int, err error) 
 		return telegramFailedDelivery("telegram_rejected", "Telegram rejected the delivery. Check the bot's access to this chat.")
 	}
 	return nil
+}
+
+// uploadTelegramFile streams one reply file, inline or from its link, to
+// Telegram with telegramUpload.
+func (a *telegramConversationAdapter) uploadTelegramFile(ctx context.Context, token, method, field string, parameters map[string]interface{}, file telegramDeliveryFile) (TelegramResponse, int, error) {
+	body, err := filepayload.Open(ctx, file.File)
+	if err != nil {
+		return TelegramResponse{}, 0, &telegramFileReadError{err: err}
+	}
+	defer body.Close()
+	return a.telegramUpload(ctx, token, method, field, parameters, file.Name, body)
+}
+
+// telegramUnreadableFile is the delivery result of an upload whose file
+// could not be read, or nil. Telegram got no whole file, so it is safe to
+// retry unless the bytes did not match.
+func telegramUnreadableFile(err error) map[string]interface{} {
+	var unreadable *telegramFileReadError
+	if !errors.As(err, &unreadable) {
+		return nil
+	}
+	if errors.Is(err, filepayload.ErrIntegrity) {
+		return telegramFailedDelivery("file_integrity", "A reply file was not sent: "+err.Error()+".")
+	}
+	return telegramRetryDelivery("file_unavailable", "A reply file could not be read: "+err.Error()+".", time.Second)
 }
 
 // editTelegramText replaces a message's text. An edit to the text it already
@@ -232,11 +260,11 @@ func (a *telegramConversationAdapter) deliverTelegram(ctx context.Context, token
 		return telegramFailedDelivery("unsupported_operation", "Telegram does not support this delivery operation."), nil
 	}
 	if len(request.Attachments) > maximumTelegramAttachments {
-		return telegramFailedDelivery("attachment_limit", "The Telegram delivery contains too many files."), nil
+		return telegramFailedDelivery("attachment_limit", fmt.Sprintf("Telegram sends at most %d files in one reply.", maximumTelegramAttachments)), nil
 	}
 	for _, file := range request.Attachments {
-		if file.ID == "" || file.Name == "" || len(file.Data) == 0 || len(file.Data) > maximumTelegramFileBytes {
-			return telegramFailedDelivery("attachment_unavailable", "A Telegram reply attachment is unavailable or exceeds the file size limit."), nil
+		if file.ID == "" || file.Name == "" {
+			return telegramFailedDelivery("attachment_unavailable", "A Telegram reply file has no id or name."), nil
 		}
 	}
 	texts := telegramTextChunks(request.Message.Content)
@@ -303,7 +331,13 @@ func (a *telegramConversationAdapter) deliverTelegram(ctx context.Context, token
 			method = "sendPhoto"
 			field = "photo"
 		}
-		response, status, err := a.telegramUpload(ctx, token, method, field, parameters, file)
+		response, status, err := a.uploadTelegramFile(ctx, token, method, field, parameters, file)
+		if failure := telegramUnreadableFile(err); failure != nil {
+			if failure["outcome"] == "retry" {
+				checkpoint.SafeRetryAfterAttempt = request.Delivery.Attempt
+			}
+			return telegramProgress(failure, checkpoint), nil
+		}
 		if failure := telegramDeliveryResponse(response, status, err); failure != nil {
 			if failure["outcome"] == "retry" {
 				checkpoint.SafeRetryAfterAttempt = request.Delivery.Attempt
@@ -314,7 +348,7 @@ func (a *telegramConversationAdapter) deliverTelegram(ctx context.Context, token
 		if err != nil {
 			return telegramProgress(telegramFailedDelivery("delivery_unconfirmed", err.Error()), checkpoint), nil
 		}
-		checkpoint.Files = append(checkpoint.Files, telegramUploadReceipt{ArtifactID: file.ID, Digest: telegramDigest(file.Data), Name: file.Name, MessageID: id})
+		checkpoint.Files = append(checkpoint.Files, telegramUploadReceipt{ArtifactID: file.ID, Digest: telegramDigest(file), Name: file.Name, MessageID: id})
 	}
 	return telegramProgress(map[string]interface{}{"outcome": "delivered", "providerMessageId": request.Endpoint.Address + ":" + receipt(), "summary": "Telegram accepted the reply."}, checkpoint), nil
 }

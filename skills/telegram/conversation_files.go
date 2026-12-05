@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -14,11 +13,12 @@ import (
 	"path"
 	"strconv"
 	"strings"
+
+	"github.com/axiom-studio/skills/internal/filepayload"
 )
 
-// Match the host's canonical artifact import/export budget, below Telegram's
-// public getFile20MB/sendPhoto10MB/sendDocument50MB provider limits.
-const maximumTelegramFileBytes = 2 << 20
+// maximumTelegramAttachments is the most files one message carries in or
+// one reply sends. File sizes are left to Telegram's own limits.
 const maximumTelegramAttachments = 8
 
 type telegramConversationFile struct {
@@ -27,12 +27,12 @@ type telegramConversationFile struct {
 	MediaType string `json:"mediaType,omitempty"`
 	SizeBytes int64  `json:"sizeBytes"`
 }
-type telegramConversationFileContent struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	MediaType string `json:"mediaType,omitempty"`
-	Data      []byte `json:"data,omitempty"`
-	Status    string `json:"status,omitempty"`
+
+// telegramDeliveryFile is one file a reply sends, by the artifact it is. Its
+// bytes are read only through filepayload.Open.
+type telegramDeliveryFile struct {
+	ID string `json:"id"`
+	filepayload.File
 }
 
 func normalizedTelegramFiles(message telegramMessage) []telegramConversationFile {
@@ -55,12 +55,9 @@ func normalizedTelegramFiles(message telegramMessage) []telegramConversationFile
 	}
 	if len(message.Photo) > 0 {
 		largest := message.Photo[0]
-		withinBudget := largest.FileSize <= maximumTelegramFileBytes
 		for _, photo := range message.Photo[1:] {
-			candidateWithin := photo.FileSize <= maximumTelegramFileBytes
-			if (candidateWithin && !withinBudget) || (candidateWithin == withinBudget && (photo.Width*photo.Height > largest.Width*largest.Height || (photo.Width*photo.Height == largest.Width*largest.Height && photo.FileSize > largest.FileSize))) {
+			if photo.Width*photo.Height > largest.Width*largest.Height || (photo.Width*photo.Height == largest.Width*largest.Height && photo.FileSize > largest.FileSize) {
 				largest = photo
-				withinBudget = candidateWithin
 			}
 		}
 		add(&largest, "photo.jpg", "image/jpeg")
@@ -97,10 +94,6 @@ func (a *telegramConversationAdapter) readAttachment(ctx context.Context, token 
 		return nil, errors.New("Telegram attachment was not in the verified event")
 	}
 	result := map[string]interface{}{"id": file.ID, "status": "unavailable"}
-	if file.SizeBytes > maximumTelegramFileBytes {
-		result["status"] = "size_limit"
-		return result, nil
-	}
 	response, status, err := a.telegramJSON(ctx, token, "getFile", map[string]interface{}{"file_id": file.ID})
 	if err != nil || status == 429 || status >= 500 {
 		return nil, errors.New("Telegram file lookup temporarily unavailable")
@@ -115,10 +108,6 @@ func (a *telegramConversationAdapter) readAttachment(ctx context.Context, token 
 	}
 	if json.Unmarshal(response.Result, &found) != nil || found.ID != file.ID {
 		return nil, errors.New("Telegram returned a different file")
-	}
-	if found.Size > maximumTelegramFileBytes {
-		result["status"] = "size_limit"
-		return result, nil
 	}
 	link, valid := a.telegramFileURL(token, found.Path)
 	if !valid {
@@ -143,17 +132,9 @@ func (a *telegramConversationAdapter) readAttachment(ctx context.Context, token 
 	if download.StatusCode != http.StatusOK {
 		return result, nil
 	}
-	if download.ContentLength > maximumTelegramFileBytes {
-		result["status"] = "size_limit"
-		return result, nil
-	}
-	data, err := io.ReadAll(io.LimitReader(download.Body, maximumTelegramFileBytes+1))
+	data, err := io.ReadAll(download.Body)
 	if err != nil {
 		return nil, errors.New("Telegram file download interrupted")
-	}
-	if len(data) > maximumTelegramFileBytes {
-		result["status"] = "size_limit"
-		return result, nil
 	}
 	if len(data) == 0 {
 		return result, nil
@@ -212,7 +193,7 @@ func telegramCheckpoint(request *telegramAdapterRequest) (telegramDeliveryCheckp
 		}
 		for i, receipt := range saved.Files {
 			file := request.Attachments[i]
-			if receipt.ArtifactID != file.ID || receipt.Digest != fmt.Sprintf("%x", sha256.Sum256(file.Data)) || receipt.Name != file.Name {
+			if receipt.ArtifactID != file.ID || receipt.Digest != telegramDigest(file) || receipt.Name != file.Name {
 				return checkpoint, errors.New("Telegram delivery checkpoint drifted")
 			}
 			if n, err := strconv.ParseInt(receipt.MessageID, 10, 64); err != nil || n < 1 {
@@ -223,44 +204,89 @@ func telegramCheckpoint(request *telegramAdapterRequest) (telegramDeliveryCheckp
 	}
 	return checkpoint, nil
 }
-func telegramDigest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
+
+// telegramDigest is the hex SHA-256 a checkpoint records for file.
+func telegramDigest(file telegramDeliveryFile) string {
+	return strings.TrimPrefix(file.Digest, "sha256:")
+}
 func telegramProgress(output map[string]interface{}, checkpoint telegramDeliveryCheckpoint) map[string]interface{} {
 	output["progress"] = map[string]interface{}{"telegramDelivery": checkpoint}
 	return output
 }
-func (a *telegramConversationAdapter) telegramUpload(ctx context.Context, token, method, field string, parameters map[string]interface{}, file telegramConversationFileContent) (TelegramResponse, int, error) {
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
+
+// telegramFileReadError is an upload that failed because its file could not
+// be read, not because Telegram failed; Telegram received no whole file.
+type telegramFileReadError struct{ err error }
+
+func (e *telegramFileReadError) Error() string { return e.err.Error() }
+func (e *telegramFileReadError) Unwrap() error { return e.err }
+
+// telegramUpload streams name's bytes from body to method as field, with
+// parameters as the other form fields.
+func (a *telegramConversationAdapter) telegramUpload(ctx context.Context, token, method, field string, parameters map[string]interface{}, name string, body io.Reader) (TelegramResponse, int, error) {
+	fields := make(map[string]string, len(parameters))
 	for key, value := range parameters {
-		var encoded string
 		switch item := value.(type) {
 		case string:
-			encoded = item
+			fields[key] = item
 		default:
 			raw, err := json.Marshal(item)
 			if err != nil {
 				return TelegramResponse{}, 0, errors.New("Telegram upload fields are invalid")
 			}
-			encoded = string(raw)
-		}
-		if writer.WriteField(key, encoded) != nil {
-			return TelegramResponse{}, 0, errors.New("Telegram upload fields are invalid")
+			fields[key] = string(raw)
 		}
 	}
-	part, err := writer.CreateFormFile(field, file.Name)
+	pipeReader, pipeWriter := io.Pipe()
+	writer := multipart.NewWriter(pipeWriter)
+	source := &telegramReadRecorder{reader: body}
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		pipeWriter.CloseWithError(writeTelegramForm(writer, fields, field, name, source))
+	}()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+token+"/"+method, pipeReader)
 	if err != nil {
-		return TelegramResponse{}, 0, errors.New("Telegram upload filename is invalid")
-	}
-	if _, err = part.Write(file.Data); err != nil {
-		return TelegramResponse{}, 0, errors.New("Telegram upload data is invalid")
-	}
-	if writer.Close() != nil {
-		return TelegramResponse{}, 0, errors.New("Telegram upload is invalid")
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+token+"/"+method, body)
-	if err != nil {
+		pipeReader.Close()
+		<-written
 		return TelegramResponse{}, 0, errors.New("Telegram upload request is invalid")
 	}
 	request.Header.Set("Content-Type", writer.FormDataContentType())
-	return a.telegramRequest(request)
+	response, status, err := a.telegramRequest(request)
+	pipeReader.Close()
+	<-written
+	if source.err != nil {
+		return TelegramResponse{}, 0, &telegramFileReadError{err: source.err}
+	}
+	return response, status, err
+}
+
+func writeTelegramForm(writer *multipart.Writer, fields map[string]string, field, name string, body io.Reader) error {
+	for key, value := range fields {
+		if err := writer.WriteField(key, value); err != nil {
+			return err
+		}
+	}
+	part, err := writer.CreateFormFile(field, name)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(part, body); err != nil {
+		return err
+	}
+	return writer.Close()
+}
+
+// telegramReadRecorder keeps the error a file's read ended with.
+type telegramReadRecorder struct {
+	reader io.Reader
+	err    error
+}
+
+func (r *telegramReadRecorder) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
 }

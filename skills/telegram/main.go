@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -163,10 +164,7 @@ func makeTelegramRequest(ctx context.Context, botToken, method string, params ma
 
 // makeTelegramMultipartRequest makes a multipart POST request for file uploads
 func makeTelegramMultipartRequest(ctx context.Context, botToken, method string, params map[string]string, fileField, fileName string, fileData []byte) ([]byte, error) {
-	if len(fileData) > maximumTelegramFileBytes {
-		return nil, fmt.Errorf("Telegram file exceeds the size limit")
-	}
-	response, _, err := newTelegramConversationAdapter(telegramAPIBaseOverride, httpClient).telegramUpload(ctx, botToken, method, fileField, stringMapToInterface(params), telegramConversationFileContent{Name: fileName, Data: fileData})
+	response, _, err := newTelegramConversationAdapter(telegramAPIBaseOverride, httpClient).telegramUpload(ctx, botToken, method, fileField, stringMapToInterface(params), fileName, bytes.NewReader(fileData))
 	if err != nil {
 		return nil, err
 	}
@@ -1077,9 +1075,6 @@ func decodeBase64File(data string) ([]byte, error) {
 
 // base64Decode decodes a base64 string
 func base64Decode(data string) ([]byte, error) {
-	if len(data) > ((maximumTelegramFileBytes+2)/3)*4 {
-		return nil, fmt.Errorf("Telegram file exceeds the size limit")
-	}
 	// Standard base64
 	decoded, err := base64.StdEncoding.DecodeString(data)
 	if err == nil {
