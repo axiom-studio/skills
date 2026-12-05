@@ -138,11 +138,13 @@ from text/CSV/JSON, XLSX, PDF with a text layer, and DOCX files. Scanned PDFs ne
 OCR; unsupported files are marked unreadable. Each message can have up to eight
 files, of any size. Extracted text has a separate bounded context budget.
 
-Canonical reply artifacts (up to eight per reply, of any size) arrive inline up
+Canonical reply artifacts (any number per reply, of any size) arrive inline up
 to 100 MB each and as a short-lived download link above that; the Skill reads
 both only through `internal/filepayload`, which checks size and digest, and
 streams them to Slack via `files.getUploadURLExternal`, a binary POST,
-and `files.completeUploadExternal` into the exact originating channel/thread.
+and `files.completeUploadExternal` into the exact originating channel/thread,
+ten files per message: the first message carries the reply's text and later
+ones follow in the same thread.
 The upload IDs are checkpointed before sharing; acknowledgement recovery checks
 those same IDs and the original thread before sending again. URLs, credentials
 and file bytes are never stored in outbox progress. Provider uploads are private

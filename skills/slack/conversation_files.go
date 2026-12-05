@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -15,8 +14,11 @@ import (
 	"github.com/axiom-studio/skills/internal/filepayload"
 )
 
-// maximumDeliveryFiles is the most files one reply shares in one post.
-const maximumDeliveryFiles = 8
+// filesPerShare is how many files one Slack message shares. Slack documents
+// no limit but fails completeUploadExternal past about 14 files, so a reply
+// with more files shares them in several messages in its thread, the text
+// with the first ones.
+const filesPerShare = 10
 
 type conversationFile struct {
 	ID        string `json:"id"`
@@ -24,6 +26,7 @@ type conversationFile struct {
 	MediaType string `json:"mediaType,omitempty"`
 	SizeBytes int64  `json:"sizeBytes"`
 }
+
 // deliveryFile is one file a reply shares, by the artifact it is. Its bytes
 // are read only through filepayload.Open.
 type deliveryFile struct {
@@ -184,11 +187,17 @@ func (a *slackAdapter) allowedFileURL(value string) bool {
 }
 
 type slackUploadCheckpoint struct {
-	DeliveryID          string              `json:"deliveryId"`
-	Channel             string              `json:"channel"`
-	Thread              string              `json:"thread"`
-	Files               []slackUploadedFile `json:"files"`
-	CompletionAttempted bool                `json:"completionAttempted,omitempty"`
+	DeliveryID string              `json:"deliveryId"`
+	Channel    string              `json:"channel"`
+	Thread     string              `json:"thread"`
+	Files      []slackUploadedFile `json:"files"`
+	// Shared counts the files, from the start, already shared in Slack.
+	Shared int `json:"shared,omitempty"`
+	// Receipt is the timestamp of the message with the reply's text, once
+	// files.info has confirmed it.
+	Receipt string `json:"receipt,omitempty"`
+	// CompletionAttempted marks an unconfirmed share of the files after Shared.
+	CompletionAttempted bool `json:"completionAttempted,omitempty"`
 }
 type slackUploadedFile struct {
 	ArtifactID string `json:"artifactId"`
@@ -201,7 +210,7 @@ func uploadCheckpoint(envelope *adapterEnvelope) (slackUploadCheckpoint, error) 
 	checkpoint := slackUploadCheckpoint{DeliveryID: envelope.Delivery.ID, Channel: envelope.Endpoint.Address, Thread: envelope.Delivery.ExternalThreadID}
 	if raw, ok := envelope.Delivery.Progress["slackFiles"]; ok {
 		encoded, _ := json.Marshal(raw)
-		if json.Unmarshal(encoded, &checkpoint) != nil || checkpoint.DeliveryID != envelope.Delivery.ID || checkpoint.Channel != envelope.Endpoint.Address || checkpoint.Thread != envelope.Delivery.ExternalThreadID || len(checkpoint.Files) > len(envelope.Attachments) || (checkpoint.CompletionAttempted && len(checkpoint.Files) != len(envelope.Attachments)) {
+		if json.Unmarshal(encoded, &checkpoint) != nil || checkpoint.DeliveryID != envelope.Delivery.ID || checkpoint.Channel != envelope.Endpoint.Address || checkpoint.Thread != envelope.Delivery.ExternalThreadID || len(checkpoint.Files) > len(envelope.Attachments) || checkpoint.Shared < 0 || checkpoint.Shared > len(checkpoint.Files) || (checkpoint.CompletionAttempted && len(checkpoint.Files) != len(envelope.Attachments)) {
 			return checkpoint, errors.New("Slack upload checkpoint drifted")
 		}
 		for i, file := range checkpoint.Files {
@@ -213,6 +222,7 @@ func uploadCheckpoint(envelope *adapterEnvelope) (slackUploadCheckpoint, error) 
 	}
 	return checkpoint, nil
 }
+
 // checkpointDigest is the hex SHA-256 a checkpoint records for file.
 func checkpointDigest(file deliveryFile) string {
 	return strings.TrimPrefix(file.Digest, "sha256:")
@@ -231,25 +241,35 @@ func (a *slackAdapter) lookupFileDelivery(ctx context.Context, token string, env
 	if len(checkpoint.Files) != len(envelope.Attachments) {
 		return map[string]interface{}{"status": "not_found"}, nil
 	}
-	receipt := ""
-	for _, uploaded := range checkpoint.Files {
-		raw, status, _, err := a.slackJSON(ctx, token, http.MethodGet, "/files.info", url.Values{"file": {uploaded.FileID}}, nil)
-		var response slackFileResponse
-		if err != nil || status != http.StatusOK || json.Unmarshal(raw, &response) != nil || !response.OK || response.File.ID != uploaded.FileID {
-			return map[string]interface{}{"status": "unknown"}, nil
-		}
-		timestamp, found := fileShareTimestamp(response.File, checkpoint.Channel, checkpoint.Thread)
-		if !found {
-			return map[string]interface{}{"status": "not_found"}, nil
-		}
-		receipt = timestamp
+	status, receipt := a.sharedInThread(ctx, token, checkpoint, checkpoint.Files)
+	if status != "found" {
+		return map[string]interface{}{"status": status}, nil
 	}
 	return map[string]interface{}{"status": "found", "providerMessageId": receipt}, nil
 }
-func (a *slackAdapter) deliverFiles(ctx context.Context, token string, envelope *adapterEnvelope) (map[string]interface{}, error) {
-	if len(envelope.Attachments) > maximumDeliveryFiles {
-		return failedDelivery("too_many_files", fmt.Sprintf("Slack shares at most %d files in one reply.", maximumDeliveryFiles)), nil
+
+// sharedInThread reports whether every file is shared in the checkpoint's
+// thread: "found" with the first file's message timestamp, "not_found", or
+// "unknown" when Slack could not say.
+func (a *slackAdapter) sharedInThread(ctx context.Context, token string, checkpoint slackUploadCheckpoint, files []slackUploadedFile) (string, string) {
+	receipt := ""
+	for i, uploaded := range files {
+		raw, status, _, err := a.slackJSON(ctx, token, http.MethodGet, "/files.info", url.Values{"file": {uploaded.FileID}}, nil)
+		var response slackFileResponse
+		if err != nil || status != http.StatusOK || json.Unmarshal(raw, &response) != nil || !response.OK || response.File.ID != uploaded.FileID {
+			return "unknown", ""
+		}
+		timestamp, found := fileShareTimestamp(response.File, checkpoint.Channel, checkpoint.Thread)
+		if !found {
+			return "not_found", ""
+		}
+		if i == 0 {
+			receipt = timestamp
+		}
 	}
+	return "found", receipt
+}
+func (a *slackAdapter) deliverFiles(ctx context.Context, token string, envelope *adapterEnvelope) (map[string]interface{}, error) {
 	checkpoint, err := uploadCheckpoint(envelope)
 	if err != nil {
 		return nil, err
@@ -275,49 +295,77 @@ func (a *slackAdapter) deliverFiles(ctx context.Context, token string, envelope 
 		// Persist IDs before making any file visible. Retries reuse these uploads.
 		return fileRetry(checkpoint, "file_upload_ready"), nil
 	}
-	lookup, err := a.lookupFileDelivery(ctx, token, envelope)
-	if err != nil {
-		return nil, err
+	for checkpoint.Shared < len(checkpoint.Files) {
+		batch := checkpoint.Files[checkpoint.Shared:min(checkpoint.Shared+filesPerShare, len(checkpoint.Files))]
+		// A batch may already be shared by an attempt that ended before its
+		// progress was saved; sharing it again would post it twice.
+		// files.info cannot read a file before it is shared, so anything but
+		// "found" means the batch still needs sharing.
+		if status, timestamp := a.sharedInThread(ctx, token, checkpoint, batch); status == "found" {
+			if checkpoint.Shared == 0 {
+				checkpoint.Receipt = timestamp
+			}
+			checkpoint.Shared += len(batch)
+			checkpoint.CompletionAttempted = false
+			continue
+		}
+		// An uploaded file need not be visible to files.info right after
+		// completion, and completeUploadExternal is a one-time operation on
+		// these file IDs, so an unconfirmed share waits for confirmation.
+		if checkpoint.CompletionAttempted {
+			return fileRetry(checkpoint, "confirmation_pending"), nil
+		}
+		comment := ""
+		if checkpoint.Shared == 0 {
+			comment = fileMessageText(envelope)
+		}
+		if result, done := a.shareBatch(ctx, token, &checkpoint, batch, comment); done {
+			return result, nil
+		}
 	}
-	if lookup["status"] == "found" {
-		return map[string]interface{}{"outcome": "delivered", "providerMessageId": lookup["providerMessageId"]}, nil
+	receipt := checkpoint.Receipt
+	if receipt == "" {
+		receipt = "file:" + checkpoint.Files[0].FileID
 	}
-	// An uploaded file need not be visible to files.info before completion.
-	// Only a previous ambiguous completion needs confirmation before proceeding:
-	// completeUploadExternal is a one-time operation on these exact file IDs.
-	if checkpoint.CompletionAttempted {
-		return fileRetry(checkpoint, "confirmation_pending"), nil
-	}
-	raw, status, retryAfter, err := a.completeUploadExternal(ctx, token, checkpoint.Files, checkpoint.Channel, checkpoint.Thread, fileMessageText(envelope))
+	return map[string]interface{}{"outcome": "delivered", "providerMessageId": receipt}, nil
+}
+
+// shareBatch shares one batch of uploaded files in the thread. It advances
+// checkpoint.Shared on success; otherwise done is true and result is the
+// delivery outcome to return.
+func (a *slackAdapter) shareBatch(ctx context.Context, token string, checkpoint *slackUploadCheckpoint, batch []slackUploadedFile, comment string) (map[string]interface{}, bool) {
+	raw, status, retryAfter, err := a.completeUploadExternal(ctx, token, batch, checkpoint.Channel, checkpoint.Thread, comment)
 	if status == http.StatusTooManyRequests {
-		result := fileRetry(checkpoint, "rate_limited")
+		result := fileRetry(*checkpoint, "rate_limited")
 		if retryAfter > 0 {
 			result["retryAfterMs"] = retryAfter.Milliseconds()
 		}
-		return result, nil
+		return result, true
 	}
 	checkpoint.CompletionAttempted = true
 	var response slackFileResponse
 	if err != nil || status >= 500 || json.Unmarshal(raw, &response) != nil {
-		return fileRetry(checkpoint, "confirmation_pending"), nil
+		return fileRetry(*checkpoint, "confirmation_pending"), true
 	}
 	if !response.OK {
 		if response.Error == "ratelimited" {
 			checkpoint.CompletionAttempted = false
-			result := fileRetry(checkpoint, safeSlackError(response.Error))
+			result := fileRetry(*checkpoint, safeSlackError(response.Error))
 			if retryAfter > 0 {
 				result["retryAfterMs"] = retryAfter.Milliseconds()
 			}
-			return result, nil
+			return result, true
 		}
 		if transientSlackError(response.Error) {
-			return fileRetry(checkpoint, "confirmation_pending"), nil
+			return fileRetry(*checkpoint, "confirmation_pending"), true
 		}
 		result := failedDelivery(safeSlackError(response.Error), "Slack rejected the file share request.")
-		result["progress"] = map[string]interface{}{"slackFiles": checkpoint}
-		return result, nil
+		result["progress"] = map[string]interface{}{"slackFiles": *checkpoint}
+		return result, true
 	}
-	return map[string]interface{}{"outcome": "delivered", "providerMessageId": "file:" + checkpoint.Files[0].FileID}, nil
+	checkpoint.Shared += len(batch)
+	checkpoint.CompletionAttempted = false
+	return nil, false
 }
 
 // fileMessageText introduces shared files. A file share cannot carry the
