@@ -11,7 +11,7 @@ or product UI.
 
 ## Node Types
 
-- **slack-send-message** — Send messages to channels or threads
+- **slack-send-message** — Send messages, with optional files and images, to channels, threads or DMs
 - **slack-read-messages** — Read a page of channel history, or a specific thread
 - **slack-read-file** — Show the model a PNG, JPEG or WebP image shared in a channel
 - **slack-search-messages** — Search keywords in one page of channel or thread history
@@ -106,6 +106,19 @@ exact channel, so the host's channel authority also bounds which files can be
 read. PNG, JPEG and WebP up to 3 MiB are supplied; other files return
 `not_an_image`, GIFs `unsupported_image` and larger files `size_limit`, all
 without downloading. It needs the `files:read` bot scope.
+
+## Sending files
+
+`slack-send-message` takes an optional `files` list of `{name, content}`. The
+model passes each chat file as `{"$file": "<path>"}` in `content`; the host puts
+the file's bytes there as a data URL just before the call. Up to 10 files of up
+to 100 MB each are uploaded with `files.getUploadURLExternal` and shared in one
+post by `files.completeUploadExternal`, with `message` as its text, in the
+channel, thread (`threadTs`) or DM. A file Slack refuses or whose content cannot
+be read is listed in `failedFiles` and the rest are still sent. The receipt
+timestamp is read back from `files.info`. Sending files needs `files:write` and
+`files:read`; sending them to a user ID also needs `im:write` to open the DM
+(or pass the DM's `D…` conversation ID). Text-only sends are unchanged.
 
 ## Conversation attachments
 
