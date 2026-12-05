@@ -24,7 +24,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.17.62
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.78.0
 	github.com/aws/aws-sdk-go-v2/service/sqs v1.38.5
-	github.com/axiom-studio/skills.sdk v0.0.0-20261027122851-27f26303f7cb
+	github.com/axiom-studio/skills.sdk v0.0.0-20261205174648-6ee1b4f09053
 	github.com/docker/docker v28.3.3+incompatible
 	github.com/docker/go-connections v0.6.0
 	github.com/go-git/go-git/v5 v5.18.0
