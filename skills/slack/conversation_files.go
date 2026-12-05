@@ -239,18 +239,11 @@ func (a *slackAdapter) lookupFileDelivery(ctx context.Context, token string, env
 		if err != nil || status != http.StatusOK || json.Unmarshal(raw, &response) != nil || !response.OK || response.File.ID != uploaded.FileID {
 			return map[string]interface{}{"status": "unknown"}, nil
 		}
-		found := false
-		for _, visibility := range response.File.Shares {
-			for _, share := range visibility[checkpoint.Channel] {
-				if share.Timestamp != "" && (checkpoint.Thread == "" || share.ThreadTimestamp == checkpoint.Thread || share.Timestamp == checkpoint.Thread) {
-					found = true
-					receipt = share.Timestamp
-				}
-			}
-		}
+		timestamp, found := fileShareTimestamp(response.File, checkpoint.Channel, checkpoint.Thread)
 		if !found {
 			return map[string]interface{}{"status": "not_found"}, nil
 		}
+		receipt = timestamp
 	}
 	return map[string]interface{}{"status": "found", "providerMessageId": receipt}, nil
 }
@@ -271,40 +264,14 @@ func (a *slackAdapter) deliverFiles(ctx context.Context, token string, envelope 
 	}
 	if len(checkpoint.Files) < len(envelope.Attachments) {
 		for _, file := range envelope.Attachments[len(checkpoint.Files):] {
-			raw, status, _, err := a.slackJSON(ctx, token, http.MethodPost, "/files.getUploadURLExternal", nil, url.Values{"filename": {file.Name}, "length": {strconv.Itoa(len(file.Data))}})
-			var response slackFileResponse
-			if err != nil || status == 429 || status >= 500 {
-				return fileRetry(checkpoint, "slack_unavailable"), nil
+			fileID, failure := a.uploadFileExternal(ctx, token, file.Name, file.Data)
+			if failure != nil && failure.Retry {
+				return fileRetry(checkpoint, failure.Code), nil
 			}
-			if json.Unmarshal(raw, &response) != nil {
-				return fileRetry(checkpoint, "slack_unavailable"), nil
+			if failure != nil {
+				return failedDelivery(failure.Code, failure.Summary), nil
 			}
-			if !response.OK {
-				if response.Error == "missing_scope" {
-					return failedDelivery("missing_scope", "Slack requires files:write to send attachments."), nil
-				}
-				if transientSlackError(response.Error) {
-					return fileRetry(checkpoint, safeSlackError(response.Error)), nil
-				}
-				return failedDelivery(safeSlackError(response.Error), "Slack rejected the file upload request."), nil
-			}
-			if !a.allowedFileURL(response.UploadURL) || response.FileID == "" {
-				return failedDelivery("invalid_response", "Slack returned an invalid file upload target."), nil
-			}
-			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, response.UploadURL, bytes.NewReader(file.Data))
-			req.Header.Set("Content-Type", "application/octet-stream")
-			client := *a.client
-			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-			uploaded, err := client.Do(req)
-			if err != nil {
-				return fileRetry(checkpoint, "slack_unavailable"), nil
-			}
-			io.Copy(io.Discard, io.LimitReader(uploaded.Body, 4096))
-			uploaded.Body.Close()
-			if uploaded.StatusCode < 200 || uploaded.StatusCode >= 300 {
-				return fileRetry(checkpoint, "slack_unavailable"), nil
-			}
-			checkpoint.Files = append(checkpoint.Files, slackUploadedFile{ArtifactID: file.ID, Digest: fmt.Sprintf("%x", sha256.Sum256(file.Data)), FileID: response.FileID, Title: file.Name})
+			checkpoint.Files = append(checkpoint.Files, slackUploadedFile{ArtifactID: file.ID, Digest: fmt.Sprintf("%x", sha256.Sum256(file.Data)), FileID: fileID, Title: file.Name})
 		}
 		// Persist IDs before making any file visible. Retries reuse these uploads.
 		return fileRetry(checkpoint, "file_upload_ready"), nil
@@ -322,11 +289,7 @@ func (a *slackAdapter) deliverFiles(ctx context.Context, token string, envelope 
 	if checkpoint.CompletionAttempted {
 		return fileRetry(checkpoint, "confirmation_pending"), nil
 	}
-	files := make([]map[string]string, 0, len(checkpoint.Files))
-	for _, file := range checkpoint.Files {
-		files = append(files, map[string]string{"id": file.FileID, "title": file.Title})
-	}
-	raw, status, retryAfter, err := a.slackJSON(ctx, token, http.MethodPost, "/files.completeUploadExternal", nil, map[string]interface{}{"files": files, "channel_id": checkpoint.Channel, "thread_ts": checkpoint.Thread, "initial_comment": fileMessageText(envelope)})
+	raw, status, retryAfter, err := a.completeUploadExternal(ctx, token, checkpoint.Files, checkpoint.Channel, checkpoint.Thread, fileMessageText(envelope))
 	if status == http.StatusTooManyRequests {
 		result := fileRetry(checkpoint, "rate_limited")
 		if retryAfter > 0 {
@@ -365,4 +328,77 @@ func fileMessageText(envelope *adapterEnvelope) string {
 		return slackVisualText(envelope.Message.Content, envelope.Visuals)
 	}
 	return markdownToSlack(envelope.Message.Content)
+}
+
+// slackUploadFailure is why one file could not be uploaded. Retry marks a
+// failure that may pass on a later attempt; Summary is safe to show.
+type slackUploadFailure struct {
+	Code    string
+	Summary string
+	Retry   bool
+}
+
+// uploadFileExternal uploads one file's bytes to Slack without sharing it
+// anywhere yet, and returns its file ID for files.completeUploadExternal.
+func (a *slackAdapter) uploadFileExternal(ctx context.Context, token, name string, data []byte) (string, *slackUploadFailure) {
+	unavailable := &slackUploadFailure{Code: "slack_unavailable", Summary: "Slack file upload is temporarily unavailable.", Retry: true}
+	raw, status, _, err := a.slackJSON(ctx, token, http.MethodPost, "/files.getUploadURLExternal", nil, url.Values{"filename": {name}, "length": {strconv.Itoa(len(data))}})
+	var response slackFileResponse
+	if err != nil || status == 429 || status >= 500 {
+		return "", unavailable
+	}
+	if json.Unmarshal(raw, &response) != nil {
+		return "", unavailable
+	}
+	if !response.OK {
+		if response.Error == "missing_scope" {
+			return "", &slackUploadFailure{Code: "missing_scope", Summary: "Slack requires files:write to send attachments."}
+		}
+		if transientSlackError(response.Error) {
+			return "", &slackUploadFailure{Code: safeSlackError(response.Error), Summary: "Slack file upload is temporarily unavailable.", Retry: true}
+		}
+		return "", &slackUploadFailure{Code: safeSlackError(response.Error), Summary: "Slack rejected the file upload request."}
+	}
+	if !a.allowedFileURL(response.UploadURL) || response.FileID == "" {
+		return "", &slackUploadFailure{Code: "invalid_response", Summary: "Slack returned an invalid file upload target."}
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, response.UploadURL, bytes.NewReader(data))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	client := *a.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	uploaded, err := client.Do(req)
+	if err != nil {
+		return "", unavailable
+	}
+	io.Copy(io.Discard, io.LimitReader(uploaded.Body, 4096))
+	uploaded.Body.Close()
+	if uploaded.StatusCode < 200 || uploaded.StatusCode >= 300 {
+		return "", unavailable
+	}
+	return response.FileID, nil
+}
+
+// completeUploadExternal shares uploaded files in one channel or thread as a
+// single message with comment as its text. It is a one-time operation on
+// these file IDs.
+func (a *slackAdapter) completeUploadExternal(ctx context.Context, token string, uploaded []slackUploadedFile, channel, thread, comment string) ([]byte, int, time.Duration, error) {
+	files := make([]map[string]string, 0, len(uploaded))
+	for _, file := range uploaded {
+		files = append(files, map[string]string{"id": file.FileID, "title": file.Title})
+	}
+	return a.slackJSON(ctx, token, http.MethodPost, "/files.completeUploadExternal", nil, map[string]interface{}{"files": files, "channel_id": channel, "thread_ts": thread, "initial_comment": comment})
+}
+
+// fileShareTimestamp is the timestamp of the message that shared file in
+// channel, inside thread when one is given.
+func fileShareTimestamp(file slackFile, channel, thread string) (string, bool) {
+	timestamp, found := "", false
+	for _, visibility := range file.Shares {
+		for _, share := range visibility[channel] {
+			if share.Timestamp != "" && (thread == "" || share.ThreadTimestamp == thread || share.Timestamp == thread) {
+				timestamp, found = share.Timestamp, true
+			}
+		}
+	}
+	return timestamp, found
 }
