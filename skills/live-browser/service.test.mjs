@@ -300,6 +300,34 @@ test('watch streams without a lease; lease video needs the owner; close revokes 
   await assert.rejects(h.control('b-1', { type: 'status' }), /could not be completed/);
 });
 
+test('viewers follow the agent: step, page and where each click lands on the watch video', async () => {
+  const h = harness();
+  await h.run('live-browser-start', { url: 'https://example.com/flights', intent: 'Open the flights page' });
+  const page = h.pages[0];
+  const evaluate = page.evaluate;
+  // 80 px of toolbars above a 1280x720 viewport.
+  page.evaluate = async script => typeof script === 'string' && script.includes('visualViewport') ? { width: 1280, height: 720, scale: 1 } : evaluate(script);
+  const request = { agentID: 'agent-1', sessionID: 'b-1', authorization: {}, command: { type: 'events' } };
+  await assert.rejects(h.service.browserEvents({ ...request, command: { type: 'events', extra: 1 } }), /unavailable/);
+  await assert.rejects(h.service.videoBrowser(request), /unavailable/);
+  const events = await h.service.browserEvents(request);
+  const iterator = events.stream[Symbol.asyncIterator]();
+  const next = async () => JSON.parse((await iterator.next()).value);
+  assert.deepEqual(await next(), { step: 'Open the flights page', url: 'https://example.com/flights', title: 'Flights' });
+  await h.run('live-browser-snapshot', { sessionId: 'b-1' });
+  page.box = { x: 600, y: 100, width: 80, height: 40 };
+  await h.run('live-browser-click', { sessionId: 'b-1', target: 's1:e1', intent: 'Search flights' });
+  let frame = await next();
+  while (!frame.point) frame = await next();
+  assert.equal(frame.step, 'Search flights');
+  assert.equal(frame.point.kind, 'click');
+  assert.deepEqual([frame.point.x, frame.point.y], [640 / 1280, (80 + 120) / 800]);
+  assert.equal(typeof frame.point.at, 'number');
+  const pending = iterator.next();
+  await h.run('live-browser-close', { sessionId: 'b-1' });
+  assert.equal((await pending).done, true, 'closing the browser ends its viewers');
+});
+
 test('listen joins the meeting audio as a call in the engine with the session grant, and speak goes through it', async () => {
   const h = harness();
   await h.run('live-browser-start', {});

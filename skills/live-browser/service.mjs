@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loginSite, matchingLogins, paymentCard, topOrigin, websiteLogins } from './credentials.mjs';
 import { exposed, LivePage, notActionable } from './page.mjs';
+import { BrowserView, screenPoint, viewportOf } from './pointer.mjs';
 import { checkoutPage, finalPayElement, orderSummary, PAY_BUTTON, SignIn } from './sign-in.mjs';
 
 const HUMAN_ONLY = { kind: 'manual_confirmation' };
@@ -202,7 +203,7 @@ export class LiveBrowserService {
     const session = { id: registered.sessionId, grant: registered.grant, tenantID: registered.tenantId, agentID,
       conversationID: registered.conversationId, expiresAt: registered.expiresAt, runIDs: new Set([runID]),
       createdAt: created, activeAt: created, deadline: created + this.#options.maxLifetimeMs,
-      controller: new AbortController(), requests: new Map(), video: new Set(), release };
+      controller: new AbortController(), requests: new Map(), video: new Set(), view: new BrowserView(), release };
     this.#sessions.set(session.id, session);
     try {
       session.desktop = await this.#deps.createDesktop({ signal: session.controller.signal });
@@ -271,7 +272,7 @@ export class LiveBrowserService {
 
   #addTab(session, tab, page) {
     tab.page = page;
-    tab.live = new LivePage(page, session.generations);
+    tab.live = new LivePage(page, session.generations, { onPoint: (kind, point) => this.#pointAt(session, tab, kind, point) });
     session.tabs.set(tab.id, tab);
     page.on?.('close', () => this.#tabClosed(session, tab));
     if (!session.active) this.#activate(session, tab, false);
@@ -287,6 +288,31 @@ export class LiveBrowserService {
     session.page = tab.page;
     session.live = tab.live;
     if (front && changed) void Promise.resolve(tab.page.bringToFront?.()).catch(() => {});
+    if (changed) this.#showView(session);
+  }
+
+  // Viewers follow the tab in front: its page and the agent's step.
+  #showView(session) {
+    const page = session.page;
+    if (!page || session.closing) return;
+    session.view.update({ step: session.step, url: page.url() });
+    void Promise.resolve(page.title()).then(title => {
+      if (session.page !== page) return;
+      session.title = title;
+      session.view.update({ title });
+    }, () => {});
+  }
+
+  // Where an action in the tab in front acts, on the watch video. Measured
+  // alongside the action so it never delays it; a point that cannot be
+  // placed is dropped.
+  #pointAt(session, tab, kind, point) {
+    if (session.active !== tab.id || session.closing) return;
+    const at = this.#options.now();
+    void viewportOf(tab.page).then(viewport => {
+      const placed = screenPoint(point, viewport);
+      if (placed && session.active === tab.id) session.view.update({ point: { kind, ...placed, at } });
+    }, () => {});
   }
 
   #tabClosed(session, tab) {
@@ -338,6 +364,7 @@ export class LiveBrowserService {
         if (step) session.step = step;
         if (newTab) this.#addTab(session, tab, await session.context.newPage());
         if (front || newTab || exclusive) this.#activate(session, tab);
+        this.#showView(session);
         return operation(tab.live, tab);
       }, exclusive ? undefined : tab.id);
     } catch (error) {
@@ -348,6 +375,7 @@ export class LiveBrowserService {
       if (newTab) session.opening--;
       session.busy--;
       this.#touch(session);
+      this.#showView(session);
     }
     const { checkChallenges, handoffReason, ...output } = result ?? {};
     // CAPTCHAs and bot checks need the human: hand off. A one-time code page
@@ -918,6 +946,16 @@ export class LiveBrowserService {
     }));
   }
 
+  // Host-only: the agent's step, page and pointer as JSON frames, for the
+  // people who may watch this browser. View-only, like the watch video.
+  async browserEvents(request) {
+    const { command } = request;
+    if (command?.type !== 'events' || Object.keys(command).length !== 1) throw new Error('Browser video is unavailable');
+    return this.#viewer(request, ({ session, signal }) => ({
+      stream: session.view.stream({ signal }), write: () => Promise.reject(new Error()),
+    }));
+  }
+
   // A human's stream from this browser, held only while Cortex keeps
   // renewing a proof for the same person and command.
   async #viewer(request, open) {
@@ -965,6 +1003,7 @@ export class LiveBrowserService {
     if (session.closed) return;
     session.closed = session.closing = true;
     clearTimeout(session.expiry);
+    session.view.close();
     for (const video of session.video) video.abort();
     session.call?.close();
     // The profile stays leased until Firefox has really exited, even when

@@ -14,6 +14,8 @@ export function browserHandlers(service) {
   return {
     Video(call) { browserVideoRPC(service, call); },
     Desktop(call) { browserVideoRPC(service, call, true); },
+    // The same proof and renewal flow as Video; the stream is JSON frames.
+    Events(call) { browserVideoRPC({ videoBrowser: request => service.browserEvents(request) }, call); },
     async Control(call, callback) {
       try {
         const bytes = call.request.value;

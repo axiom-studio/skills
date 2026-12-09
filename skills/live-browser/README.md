@@ -133,7 +133,7 @@ slot's user, with `HOME=/tmp/home` and `XDG_RUNTIME_DIR=/tmp/run`. It is no
 longer deployed as a per-tenant runtime.
 
 - gRPC `axiom.skill.v1.SkillService` and `axiom.browser.v1.BrowserControlService`
-  (Control, Video, Desktop) on `SKILL_PORT` (50051), on the slot's loopback
+  (Control, Video, Desktop, Events) on `SKILL_PORT` (50051), on the slot's loopback
   (the pool reaches it through a slot tunnel).
 - `CORTEX_BROWSER_API_URL` (default
   `http://sentinel.axiomcd.svc.cluster.local/orchestrator/agent/browser/v1/`)
@@ -166,6 +166,13 @@ longer deployed as a per-tenant runtime.
   sizeBytes}`) and `{"type":"forgetProfile"}` (stops the open browser cleanly,
   deletes the profile and returns `{deleted}`), each with a single-command
   proof that Cortex verifies at `profile/authorize`.
+- `BrowserControlService.Events` takes the same renewed proofs as a watch
+  video, for the command `{"type":"events"}`, and streams JSON frames
+  `{step, url, title, point}` of the tab in front, at most one per 100 ms.
+  `point` (`{kind: click|type|scroll, x, y, at}`) is where the agent's last
+  action acted, as fractions of the whole 1280x800 screen the video captures
+  (toolbars included); it is left out when the action has no point. Nothing
+  of it is stored.
 
 ## Browser profile
 

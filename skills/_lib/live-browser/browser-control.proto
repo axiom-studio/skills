@@ -9,4 +9,7 @@ service BrowserControlService {
   // Inbound: 0 + signed proof JSON, 1 + RFB bytes, or 2 (input barrier).
   // Outbound: 1 + RFB bytes, or 2 (ordered input acknowledgement).
   rpc Desktop(stream google.protobuf.BytesValue) returns (stream google.protobuf.BytesValue);
+  // Inbound: signed proofs, as on Video. Outbound: JSON frames of the agent's
+  // step, page and pointer ({step, url, title, point}).
+  rpc Events(stream google.protobuf.BytesValue) returns (stream google.protobuf.BytesValue);
 }

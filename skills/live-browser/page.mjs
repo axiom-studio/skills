@@ -237,12 +237,19 @@ export function observationDigest(raw) {
 export class LivePage {
   #page;
   #counter;
+  #onPoint;
   generation = 0;
   #elements = new Map();
 
   // counter is shared by the tabs of one browser, so a generation (and every
-  // reference sN:eM) names exactly one tab.
-  constructor(page, counter = { value: 0 }) { this.#page = page; this.#counter = counter; }
+  // reference sN:eM) names exactly one tab. onPoint(kind, point) hears where
+  // each action acts (viewport CSS px; undefined for the viewport's centre),
+  // just before it does.
+  constructor(page, counter = { value: 0 }, { onPoint } = {}) { this.#page = page; this.#counter = counter; this.#onPoint = onPoint; }
+
+  #pointed(kind, point) {
+    try { this.#onPoint?.(kind, point); } catch { /* viewers only */ }
+  }
 
   get page() { return this.#page; }
 
@@ -345,6 +352,7 @@ export class LivePage {
       await this.#element(async () => {
         try {
           const point = await this.#center(locator);
+          this.#pointed('click', point);
           await this.#page.mouse.click(point.x, point.y);
         } catch { await locator.click({ timeout: 5000 }); }
       });
@@ -352,6 +360,7 @@ export class LivePage {
       if (generation !== this.generation) throw notActionable('Coordinates are stale', 'Take a new snapshot or screenshot and use its generation.');
       if (![x, y].every(value => Number.isFinite(value) && value >= 0 && value <= 10000)) throw exposed('Invalid coordinates');
       if (guard) await guard(await this.pointName(x, y));
+      this.#pointed('click', { x, y });
       await this.#page.mouse.click(x, y);
     }
     await this.settle();
@@ -381,6 +390,7 @@ export class LivePage {
       let clicked = false;
       try {
         const point = await this.#center(locator);
+        this.#pointed('type', point);
         await this.#page.mouse.click(point.x, point.y);
         clicked = true;
       } catch (error) {
@@ -425,6 +435,7 @@ export class LivePage {
       picker.catch(() => {});
       try {
         const point = await this.#center(locator);
+        this.#pointed('click', point);
         await this.#page.mouse.click(point.x, point.y);
       } catch { await locator.click({ timeout: 5000 }); }
       let chooser;
@@ -458,6 +469,7 @@ export class LivePage {
 
   async scroll({ dx = 0, dy = 0 }) {
     if (![dx, dy].every(value => Number.isFinite(value) && Math.abs(value) <= 10000)) throw exposed('Scroll delta must be within ±10000 pixels');
+    this.#pointed('scroll');
     await this.#page.mouse.wheel(dx, dy);
     await this.settle();
   }

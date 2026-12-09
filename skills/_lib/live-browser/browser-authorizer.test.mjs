@@ -49,7 +49,7 @@ test('browser RPC exposes only host transports and never returns raw input error
     agentID: 'agent-1', sessionID: 'session-1', authorization: 'human-proof', commandJSON: '{"type":"claim"}',
   })) });
   assert.equal(JSON.parse(reply.value).id, 'lease');
-  assert.deepEqual(Object.keys(browserHandlers(service)).sort(), ['Control', 'Desktop', 'Video']);
+  assert.deepEqual(Object.keys(browserHandlers(service)).sort(), ['Control', 'Desktop', 'Events', 'Video']);
   assert.equal(calls, 1);
   await assert.rejects(invoke(browserHandlers(service).Control, { value: Buffer.from('private-invalid-json') }), error => {
     assert.doesNotMatch(error.message, /private-invalid-json/);

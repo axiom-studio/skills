@@ -119,3 +119,26 @@ test('a refused stream reaches the gRPC client as a status at once, not after it
     assert.ok(Date.now() - started < 1000);
   } finally { client.close(); server.forceShutdown(); }
 });
+test('the events RPC opens the browser events with the same proofs, never the video', async () => {
+  const { browserHandlers } = await import('./browser-grpc.mjs');
+  const rpc = call(), renewals = [];
+  let stop;
+  const service = {
+    videoBrowser: async () => { throw new Error('the video was opened'); },
+    async browserEvents(request) {
+      assert.deepEqual(request.command, { type: 'events' });
+      return { stream: (async function* () { yield Buffer.from('{"step":"Search"}'); await new Promise(resolve => { stop = resolve; }); })(),
+        renew: async renewal => renewals.push(renewal.authorization.token), close: () => stop?.() };
+    },
+  };
+  browserHandlers(service).Events(rpc);
+  const proof = token => ({ value: Buffer.from(JSON.stringify({ agentID: 'agent', sessionID: 'session',
+    authorization: token, commandJSON: '{"type":"events"}' })) });
+  rpc.emit('data', proof('first-proof'));
+  await setImmediate();
+  assert.equal(rpc.output[0].value.toString(), '{"step":"Search"}');
+  rpc.emit('data', proof('renewed-proof'));
+  await setImmediate();
+  assert.deepEqual(renewals, ['renewed-proof']);
+  rpc.emit('cancelled');
+});
