@@ -908,11 +908,21 @@ export class LiveBrowserService {
   }
 
   async videoBrowser(request, desktop = false) {
+    const { command } = request;
+    const watch = !desktop && command?.type === 'watch' && Object.keys(command).length === 1;
+    if (!watch && (command?.type !== (desktop ? 'desktop' : 'video') || typeof command.leaseID !== 'string' ||
+      !command.leaseID || Object.keys(command).some(key => !['type', 'leaseID'].includes(key)))) throw new Error('Browser video is unavailable');
+    return this.#viewer(request, ({ session, principal, signal }) => ({
+      stream: watch ? session.handoff.watch({ signal }) : session.handoff.stream(principal, command.leaseID, { signal, desktop }),
+      write: bytes => desktop ? session.handoff.writeDesktop(principal, command.leaseID, bytes) : Promise.reject(new Error()),
+    }));
+  }
+
+  // A human's stream from this browser, held only while Cortex keeps
+  // renewing a proof for the same person and command.
+  async #viewer(request, open) {
     try {
       const { command } = request;
-      const watch = !desktop && command?.type === 'watch' && Object.keys(command).length === 1;
-      if (!watch && (command?.type !== (desktop ? 'desktop' : 'video') || typeof command.leaseID !== 'string' ||
-        !command.leaseID || Object.keys(command).some(key => !['type', 'leaseID'].includes(key)))) throw new Error();
       const { session, principal } = await this.#authorized(request);
       const controller = new AbortController();
       let timer;
@@ -924,13 +934,12 @@ export class LiveBrowserService {
         timer.unref?.();
       };
       expire(principal.expiresAt);
-      const stream = watch ? session.handoff.watch({ signal: controller.signal })
-        : session.handoff.stream(principal, command.leaseID, { signal: controller.signal, desktop });
+      const { stream, write } = open({ session, principal, signal: controller.signal });
       const entry = { abort: () => controller.abort() };
       session.video.add(entry);
       return {
         stream,
-        write: bytes => desktop ? session.handoff.writeDesktop(principal, command.leaseID, bytes) : Promise.reject(new Error()),
+        write,
         renew: async renewal => {
           if (renewal.agentID !== request.agentID || renewal.sessionID !== request.sessionID ||
             JSON.stringify(renewal.command) !== JSON.stringify(command)) throw new Error('Browser video authorization failed');
