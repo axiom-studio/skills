@@ -9,7 +9,7 @@ test('registration sends only the host invocation and validates the issued sessi
   const api = new BrowserSessionAPI({ baseURL: 'http://sentinel.example/orchestrator/agent/browser/v1', fetchAPI: async (url, options) => {
     requests.push({ url: url.href, options });
     return { ok: true, json: async () => ({ result: { sessionId: 'b-1', grant: 'runtime-grant', expiresAt: later(),
-      tenantId: '7', agentId: 'agent-1', conversationId: 'conv-1' } }) };
+      tenantId: '7', agentId: '_NlNw_ukIS4DTbtL7MOBC', conversationId: 'conv-1' } }) };
   } });
   const session = await api.register({ invocation: 'host-grant', durationMinutes: 60 });
   assert.equal(session.sessionId, 'b-1');

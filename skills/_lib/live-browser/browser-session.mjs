@@ -1,7 +1,6 @@
 // Cortex browser-session API client (CORTEX_BROWSER_API_URL, e.g.
 // http://sentinel/orchestrator/agent/browser/v1/). Tokens are sent only as
 // headers or bodies to that base URL and never appear in errors or logs.
-const ID = /^[A-Za-z0-9][A-Za-z0-9_:-]{0,127}$/;
 
 // Selects one host-service invocation grant from the CORTEX_HOST_INVOCATIONS
 // binding, a JSON map keyed by audience (for example "host:browser").
@@ -20,8 +19,8 @@ export function hostInvocation(binding, audience = 'host:browser') {
   }
 }
 
-function text(value, name, pattern) {
-  if (typeof value !== 'string' || !value.trim() || value.length > 16384 || (pattern && !pattern.test(value))) {
+function text(value, name) {
+  if (typeof value !== 'string' || !value.trim() || value.length > 16384) {
     throw new Error(`Cortex returned an invalid ${name}`);
   }
   return value;
@@ -67,7 +66,7 @@ export class BrowserSessionAPI {
 
   // Base for the session's conversation and messages routes, authenticated
   // with the session grant.
-  sessionURL(sessionID) { return this.url(`sessions/${encodeURIComponent(text(sessionID, 'session', ID))}/`).toString(); }
+  sessionURL(sessionID) { return this.url(`sessions/${encodeURIComponent(text(sessionID, 'session'))}/`).toString(); }
 
   async request(path, { invocation, grant, tenantID, body, method = 'POST', headers: extra = {} }) {
     const headers = { ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}), ...extra };
@@ -99,12 +98,12 @@ export class BrowserSessionAPI {
     if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 480) throw new Error('Invalid browser duration');
     const result = await this.request('sessions', { invocation, body: { durationMinutes } });
     return {
-      sessionId: text(result.sessionId, 'browser session', ID),
+      sessionId: text(result.sessionId, 'browser session'),
       grant: text(result.grant, 'browser grant'),
       expiresAt: future(result.expiresAt, 'browser expiry'),
-      tenantId: text(String(result.tenantId ?? ''), 'tenant', ID),
-      agentId: text(String(result.agentId ?? ''), 'agent', ID),
-      conversationId: text(result.conversationId, 'conversation', ID),
+      tenantId: text(String(result.tenantId ?? ''), 'tenant'),
+      agentId: text(String(result.agentId ?? ''), 'agent'),
+      conversationId: text(result.conversationId, 'conversation'),
     };
   }
 
@@ -114,7 +113,7 @@ export class BrowserSessionAPI {
   // grant; the reply is {expiresAt, grant?}.
   async extend({ sessionId, grant, tenantId }, { durationMinutes }) {
     if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 480) throw new Error('Invalid browser duration');
-    const result = await this.request(`sessions/${encodeURIComponent(text(sessionId, 'session', ID))}/extend`,
+    const result = await this.request(`sessions/${encodeURIComponent(text(sessionId, 'session'))}/extend`,
       { grant, tenantID: tenantId, body: { durationMinutes } });
     return { expiresAt: future(result.expiresAt, 'browser expiry'),
       ...(result.grant === undefined || result.grant === null || result.grant === '' ? {} : { grant: text(result.grant, 'browser grant') }) };
