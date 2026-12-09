@@ -102,8 +102,12 @@ export const CHALLENGES = Object.freeze({
   // Instructions to complete a factor, not topic words such as "2FA".
   mfa: /\b((multi[ -]?factor|two[ -]?factor) authentication (is )?(required|needed)|enter (your )?(verification|security|authentication) code|(verification|security|authentication) code (is )?(required|needed)|2fa (challenge|required|verification)|one[ -]?time (password|passcode|code))\b/i,
   // Challenge language or provider markers, never a vendor name alone.
-  anti_bot: /\b(access denied|unusual traffic|bot detection|security check|js_challenge|checking your browser|performing security verification|cloudflare ray id)\b|(?:\/cdn-cgi\/challenge-platform\/|cf-chl-)/i,
+  anti_bot: /\b(access denied|unusual traffic|bot detection|security check|checking your browser|performing security verification|cloudflare ray id)\b|(?:\/cdn-cgi\/challenge-platform\/|cf-chl-)/i,
 });
+
+function addressPath(url) {
+  try { const parsed = new URL(String(url ?? '')); return parsed.origin + parsed.pathname; } catch { return ''; }
+}
 
 export function detectChallenges(...evidence) {
   const bounded = evidence.filter(value => typeof value === 'string').map(value => value.slice(0, 4096)).join('\n');
@@ -270,7 +274,9 @@ export class LivePage {
       inViewport: element.inViewport === true, bounds: element.bounds, state: element.state,
       ...(element.href ? destination(raw.url, element.href) : {}),
     }));
-    const challenges = detectChallenges(raw.text, raw.url, raw.title);
+    // Only the address's path counts: sites keep a passed check's leftovers in
+    // the query (Reddit's ?js_challenge=1&jsc_token=…) on the real page.
+    const challenges = detectChallenges(raw.text, addressPath(raw.url), raw.title);
     const result = { generation: this.generation, observationDigest: observationDigest(raw), url: String(raw.url ?? '').slice(0, MAX_URL), title: raw.title,
       text: raw.text, elements, challenges };
     if (includeScreenshot) result.modelMedia = await this.modelMedia();

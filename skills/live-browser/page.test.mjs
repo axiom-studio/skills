@@ -46,6 +46,13 @@ const raw = { url: 'https://flights.example.com/search', title: 'Search', text: 
     { ref: 5, role: 'combobox', name: 'Cabin', context: 'form', href: '', inViewport: true, bounds: {}, state: {} },
   ] };
 
+test('a passed check left in the query is not a challenge; one in the path is', async () => {
+  const passed = await new LivePage(fakePage({ ...raw, url: 'https://www.reddit.com/?solution=ab12&js_challenge=1&jsc_token=cd34' }).page).snapshot();
+  assert.deepEqual(passed.challenges, []);
+  const asking = await new LivePage(fakePage({ ...raw, url: 'https://example.com/cdn-cgi/challenge-platform/h/b' }).page).snapshot();
+  assert.deepEqual(asking.challenges, ['anti_bot']);
+});
+
 test('browser-side scripts are valid functions', () => {
   for (const script of [SNAPSHOT_JS, SETTLE_JS]) assert.equal(typeof new Function(`return ${script}`)(), 'function');
 });
